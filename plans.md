@@ -1,0 +1,7 @@
+# Plans for later iterations
+
+1. **Improve large-data reuse.** Keep owned values in a resident typed worker or use Arrow/memory-mapped artifacts for compatible types. Measure cost vs JSON and keep the existing regression: after a first load, remove the raw source file and rerun only downstream work.
+2. **Stabilize cell identity through edits.** Use a sidecar identity/history map so inserting, moving or deleting a cell does not unnecessarily expire independent cached work. Add undo for structural cell edits, and make version conflicts mergeable.
+3. **Improve kernel fidelity.** Add opt-in kernel profiles with exact feature sets, Cargo profiles and host targets; resolve more complex workspaces safely, preserve original lock constraints, and report projection differences before execution. Consider a supervised worker per kernel with cancellation and logs.
+4. **Bring richer editing without runtime dependencies.** Add line numbers, indentation shortcuts, correct token handling for more Rust edge cases, and optional rust-analyzer via a local executable. Keep vanilla text editing as the fallback and test accessibility with a keyboard and screen reader.
+5. **Harden multi-workspace file management.** Add a graceful shutdown hook, cache and Trash quotas, resilient restore/recovery across mounts, stronger atomic no-clobber folder renames on each OS, trusted-path audit UI and OS-native pickers. Keep remote execution explicitly out of the local app unless process isolation and authentication are designed first.

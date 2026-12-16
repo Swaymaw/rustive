@@ -62,7 +62,7 @@ fn map_lines(text: &str, path: &Path, lines: &[(usize, usize, usize)]) -> String
     mapped
 }
 
-struct Session {
+pub(crate) struct Session {
     path: PathBuf,
     kernel: Option<kernel::Kernel>,
     history: BTreeMap<usize, (String, Value)>,
@@ -76,7 +76,7 @@ struct Session {
 }
 
 impl Session {
-    fn new(path: &Path, recipe: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn new(path: &Path, recipe: Option<&Path>) -> Result<Self, String> {
         let base = runner::Scratch::new().map_err(|e| e.to_string())?;
         fs::create_dir(base.0.join("src"))
             .and_then(|_| fs::create_dir(base.0.join("cache")))
@@ -342,7 +342,7 @@ impl Session {
         json!({"cells":cells,"diagnostics":self.diagnostics})
     }
 
-    fn dispatch(&mut self, cmd: Value) -> Value {
+    pub(crate) fn dispatch(&mut self, cmd: Value) -> Value {
         let result = self.action(cmd);
         let mut state = self.state();
         match result {

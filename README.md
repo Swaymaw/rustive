@@ -1,28 +1,36 @@
-# Workbench Lab v0.4
+# Workbench Lab v0.5
 
-A local, JupyterLab-style workspace for ordinary Rust notebooks. Browse files, keep notebooks in tabs, choose a Cargo kernel, and click directly on a cell to edit it. Separate cells with `// %%` in `fn main()`; Lab generates the wrappers and infers dependencies and types.
+A local browser workspace for ordinary Rust notebooks. The application server and cell engine are Rust; HTML, CSS and JavaScript ship inside the executable. There is no Python or Node runtime requirement.
 
-## Start the demo
+## Run
 
-Install Rust 1.85+ with a native linker and Python 3.11+. In the extracted project:
+With Rust 1.85+ and a native linker:
 
 ```sh
 cargo build --locked
-python3 lab.py examples/lab
+./target/debug/rnb lab
 ```
 
-Open **http://127.0.0.1:8765**. In **Files**, expand **notebooks** and open **measurements.rs**.
+Open **http://127.0.0.1:8765**. Use **Open Path** to open an absolute path to a Rust file or register a folder. Register **Cargo.toml** separately from the **⋯** menu; the manifest can be in a completely different project. Registration and `theme.json` are saved under `$XDG_CONFIG_HOME/workbench-lab` (or `~/.config/workbench-lab`). Use `--state-dir PATH` or `RNB_HOME` to choose another location.
 
-1. Choose **threshold_profile · kernels/low** and run **Report** (3 values meet cutoff 20).
-2. Choose **threshold_profile · kernels/high** and run **Report** (1 value meets cutoff 40). This is the same saved notebook running with a different compiled library.
-3. Click the **Threshold** cell's code, change `cutoff()` to `35`, then choose **Save** or press **Ctrl/⌘+Enter** to save and run the cell. Run **Report** again. It reuses the loaded measurements and reports 2. A `*` marks old results until validated by a successful rerun.
+Try the included demo with registrations preloaded:
 
-To open your own workspace, use `python3 lab.py /path/to/workspace`. The nearest package `Cargo.toml` is selected by default; **Standalone Rust** uses plain `rustc` for scripts without crate dependencies. Lab kernels register package manifests, not virtual workspace roots. Under **⋯**, rescan manifests, reload a file edited elsewhere, or restart the selected notebook session. To reread changed external data, simply run its loader cell; downstream results become stale.
+```sh
+./target/debug/rnb lab --root examples/lab/notebooks \
+  --kernel examples/lab/kernels/low/Cargo.toml \
+  --kernel examples/lab/kernels/high/Cargo.toml --text-edit
+```
 
-Cargo builds run offline using your local Cargo cache. For a project with new registry dependencies, run `cargo fetch --manifest-path /path/to/Cargo.toml` yourself first. Lab is local and single-user: only open trusted workspaces and don't expose the server publicly.
+Open **measurements.rs**. Run **Report** with each kernel: **low** produces 3 matches and **high** produces 1. A kernel is a build context for a normal Rust program, not a permanently live Rust interpreter. Rust cells still use `// %%`, and unchanged prerequisite results are reused.
 
-- [design.md](design.md): registry, generated kernels, inline edits, and validity model.
-- [different.md](different.md): where this differs from a full Jupyter kernel or an exact Cargo project build.
-- [VERIFICATION.md](VERIFICATION.md): repeatable tests and verified scope.
+## Editing
 
-The single-file browser from v0.3 remains available with `python3 serve.py examples/notebook.rs`. The original terminal modes are unchanged.
+- Click the highlighted source to edit a cell. Use **rustfmt** to format that draft without saving, **Save** to write, or **Ctrl/⌘+Enter** to save and run. Use **Format notebook** in the workspace menu for the saved file. Install the formatter if necessary: `rustup component add rustfmt`.
+- **＋ Cell** appends a new cell. The cell's **⋯** menu can add below or delete. A `*` means the displayed result is stale. Running the loader again refreshes external inputs.
+- Folder **⋯** menus create files or folders. File/folder **⋯** menus rename or move to recoverable **Trash**. To restore, open **⋯ → Trash**. File management requires a registered **folder**, not a grant to a single file. Lab never permanently deletes files through the UI.
+- Optional `--text-edit` permits editing `.txt` and `.md` with no extra runtime dependency. Otherwise they are read-only. Markdown previews render plain text, headings, lists, emphasis and code without executing HTML.
+- **⚙ Settings** edits the persisted theme: colors, fonts, font sizes, line height, sidebar width and corner radius. The included `theme.json` is the default; settings save a user copy in the state directory.
+
+Lab binds to the loopback address only. You can register paths anywhere your account permits, but directories are not served until registered explicitly. **Run only notebooks and Cargo projects you trust.** Lab is not a sandbox or remote service. Cargo kernels build offline using the local Cargo cache. If deps are missing, fetch them for your project first.
+
+See [REQUIREMENTS.md](REQUIREMENTS.md), [design.md](design.md), [plans.md](plans.md) and [VERIFICATION.md](VERIFICATION.md).

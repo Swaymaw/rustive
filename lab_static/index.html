@@ -6,14 +6,15 @@
   <meta name="rnb-token" content="{{TOKEN}}">
   <title>Workbench Lab</title>
   <link rel="stylesheet" href="/lab.css">
+  <link id="theme-css" rel="stylesheet" href="/theme.css">
   <script src="/lab.js" defer></script>
 </head>
 <body>
   <header class="top">
     <a class="identity" href="/" aria-label="Workbench Lab home"><span aria-hidden="true">w.</span> Workbench <b>Lab</b></a>
-    <div class="top-actions"><label for="kernel">Kernel</label><select id="kernel" aria-label="Kernel" disabled></select>
-      <details class="menu"><summary aria-label="Workspace actions">⋯</summary><div>
-        <button id="rescan">Rescan Cargo packages</button><button id="reload" disabled>Reload file</button><button id="restart" disabled>Restart notebook session</button>
+    <div class="top-actions"><button id="open-path" title="Open an absolute file or folder">Open Path</button><label for="kernel">Kernel</label><select id="kernel" aria-label="Kernel" disabled></select>
+      <button id="settings" aria-label="Settings" title="Settings">⚙</button><details class="menu"><summary aria-label="Workspace actions">⋯</summary><div>
+        <button id="register-kernel">Register Cargo kernel</button><button id="format-notebook" disabled>Format notebook</button><button id="reload" disabled>Reload file</button><button id="restart" disabled>Restart notebook session</button><button id="show-trash">Trash</button>
       </div></details>
     </div>
   </header>
@@ -25,14 +26,38 @@
     <section class="main" aria-label="Notebook workspace">
       <div class="tabs" id="tabs" aria-label="Open files"></div>
       <div id="view">
-        <div id="empty" class="empty"><span class="eyebrow">LOCAL RUST WORKSPACE</span><h1>Open a Rust file.</h1><p>Your files are on the left. Pick a Cargo kernel, then run any <code>// %%</code> cell without replaying the notebook.</p></div>
-        <header id="file" class="file" hidden><h1 id="title"></h1><p id="path"></p></header>
+        <div id="empty" class="empty"><span class="eyebrow">LOCAL RUST WORKSPACE</span><h1>Open a Rust file.</h1><p>Use <strong>Open Path</strong> to add a notebook or folder. Register Cargo kernels separately, wherever their manifests live.</p></div>
+        <header id="file" class="file" hidden><div><h1 id="title"></h1><p id="path"></p></div><button id="add-cell" aria-label="Add cell">＋ Cell</button></header>
         <p id="error" class="error" role="alert" hidden></p>
         <details id="diagnostics" class="diagnostics" hidden><summary>Compiler diagnostics</summary><pre id="diagnostic-text"></pre></details>
         <section id="cells" aria-label="Cells"></section>
       </div>
     </section>
   </main>
+  <dialog id="path-dialog" aria-labelledby="path-title">
+    <form id="path-form">
+      <header class="dialog-head"><h2 id="path-title">Open Path</h2><button id="cancel-path" type="button" aria-label="Close path dialog">×</button></header>
+      <p id="path-help"></p>
+      <label for="absolute-path">Absolute local path</label>
+      <input id="absolute-path" name="absolute" type="text" autocomplete="off" spellcheck="false" required>
+      <p id="path-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="confirm-path" type="submit">Register</button></div>
+    </form>
+  </dialog>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <header class="dialog-head"><h2 id="settings-title">Settings</h2><button id="close-settings" aria-label="Close settings">×</button></header>
+    <form id="theme-form"><div id="theme-fields"></div><p id="theme-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="theme-reset" type="button">Reset fields</button><button type="submit">Save theme</button></div>
+    </form>
+    <section class="registrations"><h3>Registered paths</h3><div id="mount-list"></div><h3>Cargo kernels</h3><div id="kernel-list"></div></section>
+  </dialog>
+  <dialog id="file-dialog" aria-labelledby="file-dialog-title">
+    <form id="file-form"><header class="dialog-head"><h2 id="file-dialog-title">New file</h2><button id="close-file-dialog" type="button" aria-label="Close file actions">×</button></header>
+      <label for="entry-name">Name</label><input id="entry-name" type="text" autocomplete="off" required>
+      <p id="entry-error" role="alert" hidden></p><div class="dialog-actions"><button type="submit">Save</button></div>
+    </form>
+  </dialog>
+  <dialog id="trash-dialog" aria-labelledby="trash-title"><header class="dialog-head"><h2 id="trash-title">Trash</h2><button id="close-trash" aria-label="Close Trash">×</button></header><div id="trash-list"></div></dialog>
   <footer><span id="status" role="status" aria-live="polite">Opening workspace…</span><span id="kernel-indicator">Local session</span></footer>
 </body>
 </html>

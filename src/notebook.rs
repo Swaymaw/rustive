@@ -11,7 +11,7 @@ pub struct Cell {
 
 pub struct Notebook {
     source: String,
-    close_brace: usize,
+    pub(crate) close_brace: usize,
     pub cells: Vec<Cell>,
 }
 

@@ -1,13 +1,10 @@
 # Verification
 
-Checked from the extracted archive on Debian Linux x86-64, Rust and Cargo 1.85.1, Python 3.12 and real headless Chromium 156.
+Test environment: Linux x86-64, Rust/Cargo and rustfmt 1.85-era toolchain, Node 24, headless Chromium. No Python process launches the app or runs this suite.
 
-| Command | Coverage |
-|---|---|
-| `cargo test --locked` | 21 existing and integration Rust tests: native compilation, parser, inferred output, dependency invalidation, non-replayed load, legacy modes. |
-| `python3 tests/lab_registry.py` | 3 real workspace/registry integration tests: virtual workspace members, inherited Rust 2024 edition, renamed path dependency and features, isolation of generated builds, revision and path guards, rejection of unsupported patches. |
-| `python3 tests/lab_browser.py` | Real file tree and tabs, inline edits, stale markers, rerun after input deletion, different outputs from different Cargo kernels, kernel-generation rotation after a library edit, path guards and narrow layout. |
-| `python3 tests/browser.py` | Regression of the v0.3 single-file browser and rich output. |
-| `python3 tests/terminal_smoke.py` | Real PTY formatting and NO_COLOR. |
+- `cargo test --locked`: 23 Rust tests cover legacy CLI, Rust parsing, inferred cached cells, revisions, path grants and theme validation.
+- `node --test tests/lab_files.cjs tests/lab_kernels.cjs`: tests the actual loopback Rust process, not a mock. Covers create/rename, Trash/Restore, no-overwrite checks, symlink/traversal protection, optional text editing, stale writes, separate workspace kernels with inherited Rust 2024 and aliased path dependencies.
+- `node --test tests/lab_browser.cjs`: Chromium path registration across directories, selectable Cargo builds, stale marker behavior, editor highlighting and rustfmt, structural cell changes, Markdown edits, file creation and Trash restoration, theme changes on disk, restart persistence, loopback request guards and narrow viewport layout.
+- `cargo fmt --all --check` and `node --check lab_static/lab.js`: format and syntax checks.
 
-Browser tests require Python Playwright and Chromium. Install the test browser via `python3 -m playwright install chromium`, or set `CHROMIUM` to a local browser executable. These dependencies are not required to launch the UI. Run `cargo build --locked` first if invoking a Python test directly. This ZIP ships source and test data, not binaries.
+Build first with `cargo build --locked`. Node is only for integration tests; the browser test additionally needs Playwright Core (`npm install --no-save playwright-core`) and an installed Chromium executable passed as `CHROMIUM=/path/to/chromium`. If the package is installed outside this project, `PLAYWRIGHT_MODULE` can point to it. The runtime does not need these test dependencies. macOS, Windows and Safari were not exercised in this verification.

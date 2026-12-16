@@ -1,0 +1,607 @@
+mod files;
+mod paths;
+mod registry;
+mod theme;
+
+use crate::{auto::Session, notebook::Notebook, runner};
+use paths::{abs, atomic, entropy, hash, name, read, read_text, Registry, Result, MAX_SOURCE};
+use registry::Recipes;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+const LIMIT: usize = 7 * MAX_SOURCE;
+const MAX_SESSIONS: usize = 10;
+
+struct Runtime {
+    generation: String,
+    session: Session,
+    previous: BTreeMap<u64, Value>,
+    last: BTreeMap<u64, Value>,
+}
+
+struct Lab {
+    registry: Registry,
+    recipes: Recipes,
+    state: PathBuf,
+    temp: runner::Scratch,
+    sessions: BTreeMap<(PathBuf, String), Runtime>,
+    order: VecDeque<(PathBuf, String)>,
+    theme: Value,
+    text_edit: bool,
+}
+
+fn flag(v: &Value, k: &str) -> Result<String> {
+    v[k].as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Missing {k}"))
+}
+
+impl Lab {
+    fn new(state: PathBuf, text_edit: bool) -> Result<Self> {
+        fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+        let registry_file = state.join("registry.json");
+        let registry = if registry_file.exists() {
+            serde_json::from_str(&read_text(&registry_file, MAX_SOURCE)?)
+                .map_err(|e| format!("Registry could not be read: {e}"))?
+        } else {
+            Registry::default()
+        };
+        let theme_file = state.join("theme.json");
+        let theme = theme::load(&theme_file)?;
+        if !theme_file.exists() {
+            theme::store(&theme_file, theme.clone())?;
+        }
+        Ok(Self {
+            registry,
+            recipes: Recipes::new(),
+            state,
+            temp: runner::Scratch::new().map_err(|e| e.to_string())?,
+            sessions: BTreeMap::new(),
+            order: VecDeque::new(),
+            theme,
+            text_edit,
+        })
+    }
+    fn persist(&self) -> Result<()> {
+        atomic(
+            &self.state.join("registry.json"),
+            serde_json::to_string_pretty(&self.registry)
+                .map_err(|e| e.to_string())?
+                .as_bytes(),
+            None,
+        )
+    }
+    fn listing(&self, rel: &str) -> Result<Value> {
+        Ok(
+            json!({"ok":true,"entries":self.registry.list(rel)?,"kernels":self.registry.kernels(),"mounts":self.registry.mounts,"theme":self.theme,"text_edit":self.text_edit}),
+        )
+    }
+    fn update_registry<F: FnOnce(&mut Registry) -> Result<String>>(
+        &mut self,
+        mutate: F,
+    ) -> Result<String> {
+        let old = self.registry.clone();
+        let id = match mutate(&mut self.registry) {
+            Ok(id) => id,
+            Err(e) => {
+                self.registry = old;
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.persist() {
+            self.registry = old;
+            return Err(e);
+        }
+        Ok(id)
+    }
+    fn session(&mut self, path: &Path, key: &str) -> Result<&mut Runtime> {
+        let (generation, cfg) = if key == "std" {
+            ("std".into(), None)
+        } else {
+            let kernel = self
+                .registry
+                .kernels
+                .iter()
+                .find(|k| k.id == key)
+                .ok_or("Register or select a kernel.")?;
+            let (gen, cfg) = self.recipes.recipe(kernel, path, &self.temp.0)?;
+            (gen, Some(cfg))
+        };
+        let id = (path.to_owned(), key.to_owned());
+        self.order.retain(|v| *v != id);
+        self.order.push_back(id.clone());
+        if !self
+            .sessions
+            .get(&id)
+            .is_some_and(|rt| rt.generation == generation)
+        {
+            let old = self
+                .sessions
+                .remove(&id)
+                .map(|r| r.last)
+                .unwrap_or_default();
+            let recipe = cfg
+                .map(|cfg| -> Result<PathBuf> {
+                    let file = self.temp.0.join(format!("recipe-{}.json", entropy()?));
+                    atomic(&file, cfg.to_string().as_bytes(), None)?;
+                    Ok(file)
+                })
+                .transpose()?;
+            let session = Session::new(path, recipe.as_deref());
+            if let Some(file) = recipe {
+                let _ = fs::remove_file(file);
+            }
+            self.sessions.insert(
+                id.clone(),
+                Runtime {
+                    generation,
+                    session: session?,
+                    previous: old,
+                    last: BTreeMap::new(),
+                },
+            );
+        }
+        while self.order.len() > MAX_SESSIONS {
+            if let Some(old) = self.order.pop_front() {
+                self.sessions.remove(&old);
+            }
+        }
+        self.sessions
+            .get_mut(&id)
+            .ok_or_else(|| "Session was not created.".into())
+    }
+    fn request(&mut self, v: Value) -> Result<Value> {
+        let action = flag(&v, "action")?;
+        let rel = v["path"].as_str().unwrap_or("").to_owned();
+        match action.as_str() {
+            "start" | "tree" | "rescan" => return self.listing(&rel),
+            "mount" | "register_kernel" => {
+                let p = abs(&flag(&v, "absolute")?)?;
+                let id = if action == "mount" {
+                    self.update_registry(|r| r.mount(p))?
+                } else {
+                    self.update_registry(|r| r.kernel(p))?
+                };
+                let mut state = self.listing("")?;
+                state["id"] = json!(id);
+                return Ok(state);
+            }
+            "unmount" | "unregister_kernel" => {
+                let id = flag(&v, "id")?;
+                self.update_registry(|r| {
+                    if action == "unmount" {
+                        r.mounts.retain(|m| m.id != id);
+                    } else {
+                        r.kernels.retain(|k| k.id != id);
+                    }
+                    Ok(id.clone())
+                })?;
+                // Free references and compiled workers when access is removed.
+                if action == "unregister_kernel" {
+                    self.sessions.retain(|(_, kernel), _| kernel != &id);
+                    self.order.retain(|(_, kernel)| kernel != &id);
+                } else {
+                    self.sessions.clear();
+                    self.order.clear();
+                }
+                return self.listing("");
+            }
+            "theme" => {
+                return Ok(json!({"ok":true,"theme":self.theme,"defaults":theme::defaults()}))
+            }
+            "save_theme" => {
+                self.theme = theme::store(&self.state.join("theme.json"), v["theme"].clone())?;
+                return Ok(json!({"ok":true,"theme":self.theme}));
+            }
+            "trash_list" => {
+                return Ok(json!({"ok":true,"entries":files::trash_list(&self.registry)}))
+            }
+            "create_path" | "rename_path" | "trash_path" | "restore_path" => {
+                let answer = files::action(&self.registry, &v)?;
+                if matches!(action.as_str(), "rename_path" | "trash_path") {
+                    self.sessions.retain(|(file, _), _| file.exists());
+                    self.order.retain(|(file, _)| file.exists());
+                }
+                return Ok(answer);
+            }
+            "open" | "save" | "run" | "reset" | "add_cell" | "delete_cell" | "format"
+            | "format_cell" => {}
+            _ => return Err("Unknown Lab action.".into()),
+        }
+        let file = self.registry.resolve(&rel)?;
+        let title = name(&file);
+        if file.extension().and_then(|s| s.to_str()) != Some("rs") {
+            let editable = self.text_edit
+                && matches!(
+                    file.extension().and_then(|s| s.to_str()),
+                    Some("md" | "txt")
+                );
+            if action == "save" && !editable {
+                return Err("Enable --text-edit to edit .txt and .md files.".into());
+            }
+            if !matches!(action.as_str(), "open" | "save") {
+                return Err("Only Rust notebooks can run or be formatted.".into());
+            }
+            let data = read(&file, 128 * 1024)?;
+            let mut revision = hash(&data);
+            let mut preview =
+                String::from_utf8(data.clone()).map_err(|_| "Lab only previews UTF-8 text.")?;
+            if preview.contains('\0') {
+                return Err("Lab only previews text files.".into());
+            }
+            if action == "save" {
+                if v["revision"].as_str() != Some(&revision) {
+                    return Err("Source changed on disk. Reopen it before saving.".into());
+                }
+                preview = flag(&v, "source")?;
+                if preview.len() > 128 * 1024 || preview.contains('\0') {
+                    return Err("Text exceeds 128 KiB or contains a NUL byte.".into());
+                }
+                if String::from_utf8_lossy(&data).contains("\r\n")
+                    && !String::from_utf8_lossy(&data)
+                        .replace("\r\n", "")
+                        .contains('\n')
+                {
+                    preview = preview.replace("\r\n", "\n").replace('\n', "\r\n");
+                }
+                atomic(&file, preview.as_bytes(), Some(&data))?;
+                revision = hash(preview.as_bytes());
+            }
+            return Ok(
+                json!({"ok":true,"path":rel,"name":title,"preview":preview,"source":preview,
+                "editable":editable,"revision":revision,"markdown":file.extension().and_then(|s|s.to_str())==Some("md")}),
+            );
+        }
+        let key = v["kernel"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.registry.default_kernel(&file));
+        let kernel = self.registry.kernels.iter().find(|k| k.id == key);
+        if key != "std" && kernel.is_none() {
+            return Err("The kernel is not registered.".into());
+        }
+        let kernel_name = kernel.map_or("Standalone Rust".into(), |k| k.title.clone());
+        let before = read(&file, MAX_SOURCE)?;
+        let mut revision = hash(&before);
+        if action != "open" && v["revision"].as_str() != Some(&revision) {
+            return Err("Source changed on disk. Reopen the file before saving or running.".into());
+        }
+        let mut source =
+            String::from_utf8(before.clone()).map_err(|_| "Rust source must be UTF-8.")?;
+        if action == "format_cell" || (action == "format" && v["preview"] == true) {
+            let draft = flag(&v, "source")?;
+            let edition = self.edition(kernel.cloned(), &file)?;
+            let formatted = rustfmt(&file, &draft, &edition, action == "format_cell")?;
+            return Ok(json!({"ok":true,"formatted":formatted}));
+        }
+        let mut write = false;
+        match action.as_str() {
+            "save" => {
+                source = flag(&v, "source")?;
+                write = true;
+            }
+            "add_cell" | "delete_cell" => {
+                let layout = Notebook::parse(source.clone())?;
+                let requested = v["cell"].as_u64().and_then(|n| usize::try_from(n).ok());
+                if action == "add_cell" {
+                    let pos = match requested {
+                        Some(0) => layout.cells.first().map_or(layout.close_brace, |c| c.start),
+                        Some(i) => layout.cells.get(i - 1).ok_or("Cell does not exist")?.end,
+                        None => layout.close_brace,
+                    };
+                    let label = v["label"].as_str().unwrap_or("New cell").trim();
+                    if label.len() > 96 || label.chars().any(char::is_control) {
+                        return Err("Cell title must be a short line of plain text.".into());
+                    }
+                    let leading = if source[..pos].ends_with('\n') {
+                        ""
+                    } else {
+                        "\n"
+                    };
+                    source.insert_str(pos, &format!("{leading}    // %% {label}\n\n"));
+                } else {
+                    let cell = requested
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| layout.cells.get(i))
+                        .ok_or("Cell does not exist")?;
+                    source.replace_range(cell.start..cell.end, "");
+                }
+                Notebook::parse(source.clone())?;
+                write = true;
+            }
+            "format" => {
+                let edition = self.edition(kernel.cloned(), &file)?;
+                source = rustfmt(&file, &source, &edition, false)?;
+                write = true;
+            }
+            _ => {}
+        }
+        if write {
+            if before.windows(2).any(|x| x == b"\r\n")
+                && !String::from_utf8_lossy(&before)
+                    .replace("\r\n", "")
+                    .contains('\n')
+            {
+                source = source.replace("\r\n", "\n").replace('\n', "\r\n");
+            }
+            if source.len() > MAX_SOURCE {
+                return Err("Notebook exceeds 1 MiB.".into());
+            }
+            atomic(&file, source.as_bytes(), Some(&before))?;
+            revision = hash(source.as_bytes());
+        }
+        let describe = |state: &mut Value| {
+            state["kernel"] = json!(key);
+            state["kernel_name"] = json!(kernel_name);
+            state["path"] = json!(rel);
+            state["name"] = json!(title);
+            state["source"] = json!(source);
+            state["revision"] = json!(revision);
+        };
+        let session = match self.session(&file, &key) {
+            Ok(r) => r,
+            Err(error) => {
+                let mut state = json!({"ok":false,"error":error,"cells":[]});
+                describe(&mut state);
+                return Ok(state);
+            }
+        };
+        let mut state=session.session.dispatch(json!({"action":match action.as_str(){"run"=>"run","reset"=>"reset",_=>"state"},"cell":v["cell"],"expected_source":source}));
+        if hash(&read(&file, MAX_SOURCE)?) != revision {
+            return Err("Source changed during this action. Reopen it.".into());
+        }
+        if action == "reset" {
+            session.previous.clear();
+        }
+        if let Some(cells) = state["cells"].as_array_mut() {
+            for c in cells.iter_mut() {
+                if !c["cached"].as_bool().unwrap_or_default() && c["last"].is_null() {
+                    if let Some(old) = c["number"]
+                        .as_u64()
+                        .and_then(|i| session.previous.get(&i))
+                        .filter(|x| x["label"] == c["label"])
+                    {
+                        c["last"] = old["last"].clone();
+                        c["stale"] = json!(!c["last"].is_null());
+                    }
+                }
+            }
+            session.last = cells
+                .iter()
+                .filter_map(|c| c["number"].as_u64().map(|n| (n, c.clone())))
+                .collect();
+        }
+        state["generation"] = json!(session.generation);
+        describe(&mut state);
+        Ok(state)
+    }
+    fn edition(&mut self, k: Option<paths::Kernel>, notebook: &Path) -> Result<String> {
+        if let Some(k) = k {
+            let (_, config) = self.recipes.recipe(&k, notebook, &self.temp.0)?;
+            flag(&config, "edition")
+        } else {
+            Ok("2021".into())
+        }
+    }
+}
+
+fn rustfmt(path: &Path, source: &str, edition: &str, fragment: bool) -> Result<String> {
+    if source.len() > MAX_SOURCE {
+        return Err("Source exceeds 1 MiB.".into());
+    }
+    let scratch = runner::Scratch::new().map_err(|e| e.to_string())?;
+    let input = scratch.0.join("input");
+    let text = if fragment {
+        format!("fn __rnb_format() {{\n{source}\n}}\n")
+    } else {
+        source.to_owned()
+    };
+    fs::write(&input, text).map_err(|e| e.to_string())?;
+    let formatter = std::env::var_os("RUSTFMT").unwrap_or_else(|| "rustfmt".into());
+    let result = Command::new(formatter)
+        .current_dir(path.parent().ok_or("No notebook directory")?)
+        .args(["--edition", edition, "--emit", "stdout"])
+        .stdin(Stdio::from(
+            fs::File::open(input).map_err(|e| e.to_string())?,
+        ))
+        .output()
+        .map_err(|e| {
+            format!("Cannot start rustfmt: {e}. Install it with rustup component add rustfmt.")
+        })?;
+    if !result.status.success() {
+        return Err(format!(
+            "rustfmt did not change the file:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    let text = String::from_utf8(result.stdout).map_err(|e| e.to_string())?;
+    if fragment {
+        if text.trim() == "fn __rnb_format() {}" {
+            return Ok(String::new());
+        }
+        Ok(text
+            .strip_prefix("fn __rnb_format() {\n")
+            .and_then(|s| s.strip_suffix("}\n"))
+            .ok_or("Formatter changed the cell wrapper unexpectedly.")?
+            .to_string())
+    } else {
+        Ok(text)
+    }
+}
+
+fn header(req: &Request, key: &str) -> Option<String> {
+    let mut found = req
+        .headers()
+        .iter()
+        .filter(|h| h.field.as_str().as_str().eq_ignore_ascii_case(key));
+    let value = found.next()?.value.as_str().to_owned();
+    if found.next().is_some() {
+        None
+    } else {
+        Some(value)
+    }
+}
+fn respond(req: Request, status: u16, mime: &str, payload: String) {
+    let mut response = Response::from_string(payload).with_status_code(StatusCode(status));
+    for (k,v) in [("Content-Type",mime),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Referrer-Policy","no-referrer"),
+        ("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")]{
+        response.add_header(Header::from_bytes(k.as_bytes(),v.as_bytes()).expect("static header"));
+    }
+    let _ = req.respond(response);
+}
+fn failure(req: Request, code: u16, error: &str) {
+    respond(
+        req,
+        code,
+        "application/json; charset=utf-8",
+        json!({"ok":false,"error":error}).to_string(),
+    );
+}
+
+pub fn serve(args: Vec<OsString>) -> Result<()> {
+    let mut temp_state = None;
+    let mut text_edit = false;
+    let mut port = 8765;
+    let mut paths = vec![];
+    let mut kernels = vec![];
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let data = || format!("Expected value after {}", arg.to_string_lossy());
+        match arg.to_str().unwrap_or("") {
+            "-h" | "--help" => {
+                println!("Usage: rnb lab [FOLDER_OR_NOTEBOOK] [--root PATH] [--notebook FILE.rs] [--kernel Cargo.toml] [--state-dir PATH] [--port PORT] [--text-edit]");
+                return Ok(());
+            }
+            "--text-edit" => text_edit = true,
+            "--state-dir" => temp_state = Some(PathBuf::from(args.next().ok_or_else(data)?)),
+            "--port" => {
+                port = args
+                    .next()
+                    .ok_or_else(data)?
+                    .to_string_lossy()
+                    .parse::<u16>()
+                    .map_err(|_| "Invalid port")?
+            }
+            "--root" | "--notebook" => paths.push(PathBuf::from(args.next().ok_or_else(data)?)),
+            "--kernel" => kernels.push(PathBuf::from(args.next().ok_or_else(data)?)),
+            x if x.starts_with('-') => return Err(format!("Unknown option: {x}")),
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    let state = temp_state
+        .or_else(|| std::env::var_os("RNB_HOME").map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("XDG_CONFIG_HOME").map(|p| PathBuf::from(p).join("workbench-lab"))
+        })
+        .or_else(|| {
+            std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config/workbench-lab"))
+        })
+        .ok_or("Specify --state-dir for the local registry and theme.")?;
+    let mut lab = Lab::new(state, text_edit)?;
+    for p in paths {
+        lab.registry.mount(
+            p.canonicalize()
+                .map_err(|e| format!("{}: {e}", p.display()))?,
+        )?;
+    }
+    for p in kernels {
+        lab.registry.kernel(
+            p.canonicalize()
+                .map_err(|e| format!("{}: {e}", p.display()))?,
+        )?;
+    }
+    lab.persist()?;
+    let server =
+        Server::http(("127.0.0.1", port)).map_err(|e| format!("Starting local server: {e}"))?;
+    let host = server
+        .server_addr()
+        .to_ip()
+        .ok_or("No loopback address")?
+        .to_string();
+    let origin = format!("http://{host}");
+    let token = entropy()?;
+    println!("Open {origin} · Workbench Lab. Only run notebooks and kernels you trust.");
+    for mut req in server.incoming_requests() {
+        if header(&req, "Host").as_deref() != Some(&host) {
+            failure(
+                req,
+                403,
+                "Use the exact loopback address shown in the terminal.",
+            );
+            continue;
+        }
+        if req.method() == &Method::Get {
+            let path = req.url().split('?').next().unwrap_or("");
+            match path {
+                "/" => respond(
+                    req,
+                    200,
+                    "text/html; charset=utf-8",
+                    include_str!("../../lab_static/index.html").replace("{{TOKEN}}", &token),
+                ),
+                "/lab.js" => respond(
+                    req,
+                    200,
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../lab_static/lab.js").into(),
+                ),
+                "/lab.css" => respond(
+                    req,
+                    200,
+                    "text/css; charset=utf-8",
+                    include_str!("../../lab_static/lab.css").into(),
+                ),
+                "/theme.css" => {
+                    respond(req, 200, "text/css; charset=utf-8", theme::css(&lab.theme))
+                }
+                _ => failure(req, 404, "File not found."),
+            }
+            continue;
+        }
+        if req.method() != &Method::Post
+            || req.url() != "/api"
+            || header(&req, "Origin").as_deref() != Some(&origin)
+            || header(&req, "X-Rnb-Token").as_deref() != Some(&token)
+            || header(&req, "Content-Type").as_deref() != Some("application/json")
+        {
+            failure(req, 403, "Open Workbench Lab from its local address.");
+            continue;
+        }
+        if req.body_length().is_none_or(|n| n > LIMIT || n == 0) {
+            failure(req, 400, "Invalid request size.");
+            continue;
+        }
+        let mut body = Vec::new();
+        use std::io::Read;
+        if req
+            .as_reader()
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut body)
+            .is_err()
+            || body.len() > LIMIT
+        {
+            failure(req, 400, "Could not read the request body.");
+            continue;
+        }
+        match serde_json::from_slice(&body)
+            .map_err(|_| "Invalid JSON.".into())
+            .and_then(|v| lab.request(v))
+        {
+            Ok(state) => respond(
+                req,
+                200,
+                "application/json; charset=utf-8",
+                state.to_string(),
+            ),
+            Err(error) => failure(req, 400, &error),
+        }
+    }
+    Ok(())
+}

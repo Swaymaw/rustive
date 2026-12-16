@@ -1,5 +1,6 @@
 mod auto;
 mod graph;
+mod lab;
 mod notebook;
 mod runner;
 mod session;
@@ -198,6 +199,10 @@ fn dag_repl(path: &Path, graph: graph::Graph) -> Result<ExitCode, String> {
 fn cli() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
     let file = args.next().ok_or(USAGE)?;
+    if file == "lab" {
+        lab::serve(args.collect())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if file == "--help" || file == "-h" {
         println!("{USAGE}\n{DAG_HELP}\nLegacy comment notebooks: {HELP}");
         return Ok(ExitCode::SUCCESS);
