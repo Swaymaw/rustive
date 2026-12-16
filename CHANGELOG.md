@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2
+
+- Make native Rust sessions the sole cell execution engine in Lab and the terminal. Cargo registrations and standalone notebooks use one kernel path without a source marker or an execution-mode switch.
+- Remove JSON per-cell snapshots and the old implicit producer path. Plain Run executes only the selected cell; Run prerequisites and cell and Run All remain explicit actions. Keep older CLI flags and kernel aliases compatible.
+- Cover native runtime behavior, Cargo-backed values, and failure modes with regression tests. Install the Playwright package and Chromium before browser tests in the Cargo/Candle CI job.
+- Update the native architecture, migration guide, and measured performance report.
+
 ## 0.10.1
 
 - Replace the Candle-only adapter with experimental Native Rust sessions. Rust compiles cells against one private dependency environment for the registered Cargo kernel; a dedicated child retains owned values without JSON checkpoints or producer replay.

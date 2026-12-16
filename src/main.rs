@@ -14,8 +14,8 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Workbench Lab\n  workbench-lab lab [PATH] [--port PORT]\n  workbench-lab FILE.rs [--native] [--manifest-path Cargo.toml] [cells | run N | run-all]\n  workbench-lab --version";
-const COMMANDS: &str = "Commands: cells, run N, run-all, reset, help, quit. Terminal and Lab share the same cached engine.";
+const USAGE: &str = "Workbench Lab\n  workbench-lab lab [PATH] [--port PORT]\n  workbench-lab FILE.rs [--manifest-path Cargo.toml] [cells | run N | run-all]\n  workbench-lab --version";
+const COMMANDS: &str = "Commands: cells, run N, run-all, reset, help, quit. Terminal and Lab use the native Rust worker.";
 
 fn plain(body: &str) -> String {
     body.chars()
@@ -158,13 +158,12 @@ fn cli() -> Result<(), String> {
         }
         return auto::engine(&path, recipe.as_deref());
     }
-    let mut prefer_native = false;
     let mut manifest = None;
     loop {
         match remaining.peek().and_then(|v| v.to_str()) {
-            Some("--native") if !prefer_native => {
+            // Kept as a no-op for scripts written for v0.10.1.
+            Some("--native") => {
                 remaining.next();
-                prefer_native = true;
             }
             Some("--manifest-path") if manifest.is_none() => {
                 remaining.next();
@@ -186,7 +185,6 @@ fn cli() -> Result<(), String> {
         .map(|(m, s)| lab::cli_cargo_recipe(&path, m, &s.0))
         .transpose()?;
     let mut session = auto::Session::new(&path, recipe.as_deref())?;
-    session.prefer_native(prefer_native);
     let Some(command) = remaining.next() else {
         return repl(session);
     };

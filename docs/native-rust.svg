@@ -32,10 +32,10 @@
   <text x="64" y="208" class="label">01 / NOTEBOOK</text>
   <text x="64" y="242" class="card-title">Edit or Run cell</text>
   <rect x="63" y="259" width="237" height="36" rx="6" fill="#eaf5f0"/>
-  <text x="73" y="282" class="code">// workbench: native</text>
+  <text x="73" y="282" class="code">notebook.rs  /  // %%</text>
   <text x="64" y="322" class="card-copy">The source file still works</text>
-  <text x="64" y="345" class="card-copy">with ordinary Cargo. Choose</text>
-  <text x="64" y="368" class="card-copy">Native Rust for live bindings.</text>
+  <text x="64" y="345" class="card-copy">with ordinary Cargo. No</text>
+  <text x="64" y="368" class="card-copy">execution marker is needed.</text>
 
   <rect x="406" y="176" width="293" height="226" rx="15" fill="#fff" stroke="#c7d9d4"/>
   <text x="427" y="208" class="label">02 / CARGO + RUSTC</text>
@@ -97,5 +97,5 @@
   <text x="894" y="657" class="step-copy">producer cells again.</text>
 
   <path d="M45 723H1135" stroke="#cedfd8"/>
-  <text x="45" y="747" class="small">JSON snapshot kernels remain available for Rust exports that support checkpoint serialization.</text>
+  <text x="45" y="747" class="small">One native engine for standalone and Cargo kernels. JSON carries status and display output, not stored values.</text>
 </svg>

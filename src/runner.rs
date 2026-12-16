@@ -8,7 +8,6 @@ use std::{
 
 static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const MAX_OUTPUT: u64 = 1024 * 1024;
-pub(crate) const COMPILER_LIMIT: Duration = Duration::from_secs(120);
 
 pub(crate) struct Scratch(pub(crate) PathBuf);
 

@@ -61,9 +61,7 @@ textarea{width:100%;min-height:92px;display:block;resize:vertical;background:var
 .output{min-width:0}
 .output + .output{border-top:1px solid var(--line);padding-top:5px}
 .output-label{display:block;font-size:.68rem;letter-spacing:.09em;color:var(--muted);font-weight:650;margin-bottom:4px}
-.output pre,.stored pre{max-height:170px;overflow:auto}
-.stored summary{color:var(--muted);cursor:pointer;font-size:.76rem;width:max-content}
-.stored pre{margin-top:.3rem;padding-left:.65rem}
+.output pre{max-height:170px;overflow:auto}
 .outputs.stale .output{opacity:.68}
 .rich{overflow-wrap:anywhere}
 .rich p,.rich h3,.rich h4,.rich h5{margin:.18rem 0;white-space:pre-wrap}

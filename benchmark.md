@@ -1,28 +1,56 @@
-# Workbench Lab v0.6 benchmark baseline (retained for comparison)
+# Native Rust benchmark
 
-Measured December 16, 2026 on a Linux x86-64 cloud host (AMD EPYC 9V74, nine logical CPUs available to the harness), Rust 1.85.1 debug build, Node 24.24.0, loopback HTTP. The worker used offline cached crate sources but a fresh build directory for each workload. No dedicated CPU affinity, release optimization or filesystem-cache flush.
+This benchmark measures what a user waits for when running notebook cells against a local Workbench Lab server. It is an integration benchmark over loopback HTTP, **not** a microbenchmark of the Rust state store. The results do not compare against the previous disk-backed cache.
 
 ## Reproduce
 
-```sh
-cargo build --locked
-node bench/bench.cjs > bench/results.local.json
+From the repository root, with Rust/Cargo and Node.js 24 installed:
+
+```bash
+cargo build --release --locked
+RNB_BINARY="$PWD/target/release/workbench-lab" RNB_BENCH_PROFILE=release \
+  node bench/bench.cjs > /tmp/workbench-native-bench.json
 ```
 
-`RNB_BINARY` optionally selects another binary. The harness starts a fresh server for each workload, constructs a deterministic whitespace-separated fixture, and executes the same five Rust cells and one Markdown cell for both sizes. The input files were 11,878 and 290,000 bytes. It checks that Run All executes only the five Rust cells, a warm report reuses four prerequisites, and a changed threshold still reuses the source data load.
+If you set `CARGO_TARGET_DIR`, point `RNB_BINARY` to the corresponding executable instead. Use the `.exe` extension on Windows. The script starts new Lab processes on OS-selected loopback ports, creates temporary workspaces and state directories, and cleans them up. It has no browser or npm dependency. Use a quiet machine if comparing runs; keep the input, toolchain, app and worker build profiles, and OS consistent.
 
-- **Startup:** spawn to completed first HTTP HTML download.
-- **Cold Run All:** first batch after startup, including native source checks, compiling a fresh worker, executing the five Rust cells and reading the HTTP response.
-- **Open / warm report / warm Run All:** each measures HTTP wall time, including reading the response body. Repeated after earlier requests, sequentially.
-- **Edit-to-report:** source save plus report rerun after a changed threshold. Includes worker rebuild after changing Rust; asserts the loader is reused.
-- **Response bytes:** entire warm report JSON body, no headers. **RSS:** one idle sample of the Rust server process after the workload, excludes Cargo and worker descendants. Not peak memory.
-- **Distributions:** nearest-rank latency summary, not a production estimate. Each cold/startup number is a single observation. The p95 from eight Run All samples is just the maximum; compare trends rather than small differences. Full min/max are in [bench/results.json](bench/results.json).
+## What is timed
 
-## Observations
+| Phase | Timed boundary | Samples per input |
+| --- | --- | ---: |
+| Start Lab | Process launch to first HTML response and token extraction | 3 |
+| Open notebook | HTTP request/response, parsing and opening an ordinary marked `.rs` file | 3 |
+| Cold producer | Run Cell 1 in a fresh session and private build directory, including first bridge/cell build and loading, file read and parse | 3 |
+| Warm consumer save | Save only Cell 2 with a different filter threshold each time | 20 |
+| Warm consumer run | Run only that changed Cell 2; includes compiling/loading that cell and reading Cell 1's resident vector | 20 |
+| Warm edit + run | Sum of those two request durations per edit | 20 |
+| Run All | Explicitly run both cells in notebook order in the same warm session | 5 |
 
-- Fresh compilation dominated: about 19–20 seconds on both workloads; size barely moved that cost. Rebuilding after a threshold edit was about 1.3–1.4 seconds, even though data stayed cached.
-- Warm report medians were 43–47 ms; warm Run All rose from 80 ms to 375 ms with more values. A 456 ms report outlier on the larger workload illustrates the spread behind the median.
-- The small notebook sent **more** JSON (44.4 KiB vs 3.3 KiB), because small cached values were embedded as previews while large ones were abbreviated. This is a UI payload policy, not lower storage use for the large workload.
-- Browser usage was checked with scripted Chromium tasks for path selection, moving, editing, undo and keyboard navigation at desktop and narrow widths. There was no human usability panel or measurement of browser paint time. See [plans.md](plans.md) for the next experiments.
+There are two synthetic text inputs (4,096 and 100,000 integers). Cell 1 loads the text, parses it into a `Vec<u32>`, and appends one marker byte as an observable side effect. Cell 2 filters that vector and prints the count and sum. Every warm result is checked against an independent JavaScript calculation. The benchmark also requires Lab to report only Cell 2 as having run, Cell 1's native run counter to remain at one, and the marker to remain exactly one byte. Each explicit Run All must report both cells and append exactly one byte. The script fails instead of producing a report if any check fails. It does not time fixture creation or verification.
 
-This is the measured v0.6 baseline, not a new claim about v0.7 performance.
+## Measured results
+
+<!-- BENCHMARK_RESULTS -->
+Workbench Lab 0.10.2 (release), Linux x64 (kernel 6.18.64), INTEL(R) XEON(R) PLATINUM 8573C (9 available logical CPUs), Node.js v24.24.0, rustc 1.100.1 (20ddd0171 2026-11-25), cargo 1.100.1 (3acc79c0c 2026-11-05). Measured 2026-12-16T14:19:29.666Z.
+
+| Phase | 4,096 integers p50 / p95 | 100,000 integers p50 / p95 |
+| --- | ---: | ---: |
+| Start Lab | 31.8 / 39.8 ms | 17.2 / 124.0 ms |
+| Open notebook | 46.2 / 54.3 ms | 47.9 / 126.9 ms |
+| Cold producer | 1,299.0 / 1,313.3 ms | 1,038.0 / 1,299.0 ms |
+| Warm consumer save | 5.1 / 9.0 ms | 5.4 / 21.4 ms |
+| Warm consumer run | 202.4 / 263.5 ms | 232.1 / 433.7 ms |
+| Warm edit + run | 211.2 / 268.0 ms | 239.4 / 439.7 ms |
+| Run All | 403.3 / 464.4 ms | 509.9 / 843.4 ms |
+
+Input sizes: 11,878 and 290,000 bytes. All 40 warm consumer edits produced the expected output without rerunning the producer. All 10 explicit Run All calls reran it exactly once per call.
+<!-- /BENCHMARK_RESULTS -->
+
+The complete per-observation timings, outputs, and environment record are in [bench/results.json](bench/results.json). Durations are milliseconds, from Node's monotonic timer; medians are ordinary medians and p95 uses nearest rank. With three cold samples or five Run All samples, p95 is the maximum observed, not a stable tail estimate.
+
+## Scope and limitations
+
+- The release profile applies to the Workbench executable. The native worker builds its bridge with Cargo’s default development profile and invokes rustc without an optimization flag for generated cell wrappers. Each fresh session starts with a fresh private build directory, **not** a cleared OS filesystem cache, package cache, or new host.
+- Includes local transport, JSON decoding, and actual cell compilation/loading and execution. Excludes browser rendering/input latency, installation, remote network latency, and dependency download.
+- These Linux-host measurements do not predict macOS, GPU, heavy Cargo dependencies, or production workload timing. They show that an unchanged producer wasn't rerun; they do not isolate the cost of the producer or establish a comparative speedup.
+- No CPU affinity or cache flushing was used. A shared host can introduce scheduling noise.

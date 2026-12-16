@@ -53,12 +53,13 @@ println!("{v}");
     const init=await tab.api("start");
     const f=init.entries[0].path,k=init.kernels[1].id;
     const st=await tab.api("open",{path:f,kernel:k});
-    const r=await tab.api("run",{path:f,kernel:k,revision:st.revision,cell:2});
+    assert.deepEqual(init.kernels.map(x=>x.id),["std",k]);
+    const r=await tab.api("run_with_prerequisites",{path:f,kernel:k,revision:st.revision,cell:2});
     assert.equal(r.ok,true,JSON.stringify(r));
     assert.equal(r.cells[1].output.stdout,"13\n");
     assert.equal(fs.existsSync(path.join(project,"Cargo.lock")),false);
     assert.equal(fs.existsSync(path.join(project,"target")),false);
-    assert.deepEqual((await tab.api("run",{path:f,kernel:k,revision:st.revision,cell:2})).activity,[{cell:1,status:"reused"},{cell:2,status:"ran"}]);
+    assert.deepEqual((await tab.api("run",{path:f,kernel:k,revision:st.revision,cell:2})).activity,[{cell:2,status:"ran"}]);
     await assert.rejects(tab.api("register_kernel",{absolute:path.join(project,"Cargo.toml")}),/virtual workspace/);
   }finally{await tab.close();fs.rmSync(tmp,{recursive:true,force:true});}
 });

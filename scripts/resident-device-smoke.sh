@@ -22,7 +22,7 @@ case "$device" in
   *) echo "Use cpu, cuda:N or metal:N" >&2; exit 2 ;;
 esac
 cargo run --quiet --locked --manifest-path "$manifest" "${features[@]}" > "$tmp/cargo.out"
-cargo run --quiet --locked -- "$tmp/project/src/main.rs" --native --manifest-path "$manifest" run-all > "$tmp/lab.out"
+cargo run --quiet --locked -- "$tmp/project/src/main.rs" --manifest-path "$manifest" run-all > "$tmp/lab.out"
 grep -x '20' "$tmp/lab.out"
 diff -u "$tmp/cargo.out" "$tmp/lab.out"
 echo "Verified native matmul scalar on $device"

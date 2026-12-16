@@ -1,92 +1,178 @@
 "use strict";
-const fs=require("node:fs");
-const path=require("node:path");
-const os=require("node:os");
-const {performance}=require("node:perf_hooks");
-const assert=require("node:assert/strict");
-const {boot}=require("../tests/lab_support.cjs");
 
-function dist(ms){
-  const sorted=[...ms].sort((a,b)=>a-b);
-  const at=p=>Number(sorted[Math.max(0,Math.ceil(sorted.length*p)-1)].toFixed(2));
-  return {n:ms.length, median:at(.50),p95:at(.95),min:at(0),max:at(1)};
-}
-const code=`fn main() {
+const assert = require("node:assert/strict");
+const {spawnSync} = require("node:child_process");
+const {createHash} = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const {performance} = require("node:perf_hooks");
+const {boot, ROOT} = require("../tests/lab_support.cjs");
+
+const WORKLOADS = [4096, 100_000];
+const COLD_SESSIONS = 3;
+const WARM_EDITS = 20;
+const RUN_ALL_SAMPLES = 5;
+
+const consumer = threshold => `let (count, sum) = values.iter().copied().filter(|&x| x >= ${threshold}u32)
+    .fold((0usize, 0u64), |(n, s), v| (n + 1, s + u64::from(v)));
+println!("{} {}", count, sum);`;
+
+const notebook = `use std::io::Write;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
 // %% Load
-let values: Vec<u32> = std::fs::read_to_string("data.txt").unwrap().split_whitespace().map(|v|v.parse().unwrap()).collect();
-// %% Parameters
-let cutoff = 25u32;
-// %% Filter
-let picked = values.iter().copied().filter(|&n|n >= cutoff).collect::<Vec<_>>();
-// %% Count
-let result = (picked.len(), picked.iter().map(|&n|n as u64).sum::<u64>());
-// %% [md] Experiment
-/* rnb:markdown
-Run the report under several thresholds.
-*/
+let values: Vec<u32> = std::fs::read_to_string("data.txt")?.split_whitespace().map(str::parse).collect::<Result<_, _>>()?;
+std::fs::OpenOptions::new().create(true).append(true).open("producer-runs.log")?.write_all(b"+")?;
 // %% Report
-println!("{} {}", result.0, result.1);
+${consumer(25)}
+Ok(())
 }
 `;
-function rss(pid){
-  try{
-    const kb=fs.readFileSync("/proc/"+pid+"/status","utf8").match(/^VmRSS:\s+(\d+) kB/m);
-    return kb?Number((Number(kb[1])/1024).toFixed(2)):null;
-  }catch{ return null; }
+
+function distribution(ms) {
+  const sorted = [...ms].sort((a, b) => a - b);
+  const nearest = p => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
+  const middle = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  return {n: ms.length, median_ms: round(median), p95_ms: round(nearest(.95)), min_ms: round(sorted[0]), max_ms: round(sorted.at(-1))};
 }
-async function sample(items){
-  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"rnb-bench-"));
-  const data=Array.from({length:items},(_,i)=>String((i*17)%100));
-  const input=path.join(tmp,"data.txt");fs.writeFileSync(input,data.join(" ")+"\n");
-  const file=path.join(tmp,"notebook.rs");fs.writeFileSync(file,code);
-  const startup=performance.now();
-  const lab=await boot(["--state-dir",path.join(tmp,"settings"),"--notebook",file],tmp);
-  const startMs=performance.now()-startup;
-  async function call(action,data){
-    const begin=performance.now();
-    const res=await fetch(lab.origin+"/api",{method:"POST",headers:{
-      "Content-Type":"application/json","Origin":lab.origin,"X-Rnb-Token":lab.token},
-      body:JSON.stringify({action,...data})});
-    const body=await res.text();const ms=performance.now()-begin;
-    const out=JSON.parse(body);
-    assert.equal(res.ok,true,body);
-    assert.equal(out.ok,true,body);
-    return {out,ms,bytes:Buffer.byteLength(body)};
+
+const round = n => Number(n.toFixed(3));
+
+function invokeVersion(bin) {
+  const r = spawnSync(bin, ["--version"], {encoding:"utf8",timeout:10000});
+  assert.equal(r.status,0,`Could not determine version from ${bin}: ${r.stderr || r.error || ""}`);
+  return r.stdout.trim();
+}
+
+function expected(values, threshold) {
+  let count = 0, sum = 0;
+  for (const value of values) {
+    if (value >= threshold) { count++; sum += value; }
   }
-  try{
-    const init=(await call("start")).out;
-    const p=init.entries[0].path;
-    let rev=(await call("open",{path:p})).out.revision;
-    const stateTimes=[];
-    for(let i=0;i<20;i++)stateTimes.push((await call("open",{path:p})).ms);
-    const cold=await call("run_all",{path:p,revision:rev});
-    assert.deepEqual(cold.out.activity.map(v=>v.cell),[1,2,3,4,6]);
-    const warmTimes=[];let bytes=0;
-    for(let i=0;i<20;i++){
-      const r=await call("run",{path:p,revision:rev,cell:6});
-      assert.equal(r.out.activity.filter(a=>a.status==="reused").length,4);
-      warmTimes.push(r.ms);bytes=r.bytes;
-    }
-    const all=[];
-    for(let i=0;i<8;i++)all.push((await call("run_all",{path:p,revision:rev})).ms);
-    const tune=[];
-    for(let i=0;i<3;i++){
-      const begin=performance.now();
-      const saved=await call("save",{path:p,revision:rev,source:code.replace("25u32",(26+i)+"u32")});
-      rev=saved.out.revision;
-      const r=await call("run",{path:p,revision:rev,cell:6});
-      assert.deepEqual(r.out.activity.filter(a=>a.status==="reused").map(a=>a.cell),[1]);
-      tune.push(performance.now()-begin);
-    }
-    return {items,input_bytes:fs.statSync(input).size,startup_ms:Number(startMs.toFixed(2)),
-      cold_run_all_ms:Number(cold.ms.toFixed(2)),open:dist(stateTimes),warm_report:dist(warmTimes),
-      warm_run_all:dist(all),edit_and_report:dist(tune),warm_response_bytes:bytes,server_rss_after_mib:rss(lab.pid)};
-  }finally{await lab.close();fs.rmSync(tmp,{recursive:true,force:true});}
+  return `${count} ${sum}`;
 }
-(async()=>{
-  const results=[];
-  for(const size of [4096,100000])results.push(await sample(size));
-  const out={platform:process.platform,arch:process.arch,node:process.version,cpu:os.cpus()[0]?.model||"unknown",
-    logical_available:os.availableParallelism(),kernel:os.release(),measured_at:new Date().toISOString(),results};
-  console.log(JSON.stringify(out,null,2));
-})().catch(err=>{console.error(err);process.exitCode=1;});
+
+function assertActivity(state, cells) {
+  assert.deepEqual(state.activity, cells.map(cell => ({cell,status:"ran"})), JSON.stringify(state));
+}
+
+async function session(values, warm) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wb-native-bench-"));
+  const root = path.join(tmp,"project");
+  const input = `${values.join(" ")}\n`;
+  const marker = path.join(root,"producer-runs.log");
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root,"data.txt"),input);
+  fs.writeFileSync(path.join(root,"bench.rs"),notebook);
+  let lab;
+  try {
+    const begin = performance.now();
+    lab = await boot(["--state-dir",path.join(tmp,"state"),"--root",root],tmp);
+    const startup_ms = performance.now() - begin;
+    const start = await lab.api("start");
+    const file = start.entries[0].path + "/bench.rs";
+
+    // Keep response decoding in the timed section; do not time the JS
+    // reference calculation, assertions or checking the read-side marker.
+    let revision;
+    async function action(name, extra = {}) {
+      const start = performance.now();
+      const state = await lab.api(name,{path:file,revision,...extra});
+      const ms = performance.now() - start;
+      assert.equal(state.ok,true,JSON.stringify(state));
+      revision = state.revision;
+      return {state, ms};
+    }
+    const opened = await action("open");
+    assert.equal(opened.state.resident?.available,true, "Expected Native Rust without an explicit kernel mode");
+    assert.equal(opened.state.kernel,"std","Benchmark requires the default unprefixed std kernel");
+    assert.ok(!fs.existsSync(marker),"Opening the file executed its producer");
+
+    const cold = await action("run",{cell:1});
+    assertActivity(cold.state,[1]);
+    assert.equal(cold.state.cells[0].resident_stats.runs,1);
+    assert.equal(fs.readFileSync(marker,"ascii"),"+");
+
+    const result = {
+      input_bytes:Buffer.byteLength(input), startup_ms:round(startup_ms), open_ms:round(opened.ms),
+      cold_producer_ms:round(cold.ms), initial_producer_runs:cold.state.cells[0].resident_stats.runs,
+      warm_consumer_edits:[], explicit_run_all:[]
+    };
+    if (!warm) return result;
+
+    for (let i=0;i<WARM_EDITS;i++) {
+      const threshold = 26 + i;
+      const saved = await action("save_cell",{cell:2,source:consumer(threshold)+"\nOk(())"});
+      const executed = await action("run",{cell:2});
+      const {state} = executed;
+      assertActivity(state,[2]);
+      assert.equal(state.cells[1].output.stdout.trim(),expected(values,threshold));
+      assert.equal(state.cells[0].resident_stats.runs,1);
+      assert.equal(state.cells[1].resident_stats.runs,i+1);
+      assert.equal(fs.readFileSync(marker,"ascii"),"+","Changing a consumer ran its producer");
+      result.warm_consumer_edits.push({
+        threshold, save_ms:round(saved.ms), run_ms:round(executed.ms),
+        save_and_run_ms:round(saved.ms+executed.ms), producer_runs:state.cells[0].resident_stats.runs,
+        consumer_runs:state.cells[1].resident_stats.runs, stdout:state.cells[1].output.stdout.trim()
+      });
+    }
+
+    for (let i=0;i<RUN_ALL_SAMPLES;i++) {
+      const execution = await action("run_all");
+      assertActivity(execution.state,[1,2]);
+      assert.equal(execution.state.cells[1].output.stdout.trim(),expected(values,25+WARM_EDITS));
+      assert.equal(execution.state.cells[0].resident_stats.runs,2+i);
+      assert.equal(fs.readFileSync(marker,"ascii"),"+".repeat(2+i));
+      result.explicit_run_all.push({
+        elapsed_ms:round(execution.ms), producer_runs:execution.state.cells[0].resident_stats.runs,
+        stdout:execution.state.cells[1].output.stdout.trim()
+      });
+    }
+    result.producer_runs_at_end = 1 + RUN_ALL_SAMPLES;
+    return result;
+  } finally {
+    try { await lab?.close(); } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+  }
+}
+
+async function main() {
+  const app = process.env.RNB_BINARY || path.join(ROOT, "target", "debug", "workbench-lab"+(process.platform==="win32"?".exe":""));
+  const env = {
+    app_version:invokeVersion(app), app_binary_sha256:createHash("sha256").update(fs.readFileSync(app)).digest("hex"),
+    rustc:invokeVersion("rustc"), cargo:invokeVersion("cargo"),
+    profile:process.env.RNB_BENCH_PROFILE || "unspecified (the supplied executable was measured)",
+    node:process.version, platform:process.platform, arch:process.arch, kernel:os.release(),
+    cpu:os.cpus()[0]?.model || "unknown", logical_available:os.availableParallelism()
+  };
+  const workloads = [];
+  for (const items of WORKLOADS) {
+    const values=Array.from({length:items},(_,i)=>(i*17)%100);
+    const sessions=[];
+    for(let i=0;i<COLD_SESSIONS;i++) {
+      // Run the edit sequence only in the last session. Cold measurements
+      // never reuse the private build directory of an earlier worker.
+      sessions.push(await session(values,i===COLD_SESSIONS-1));
+    }
+    const hot=sessions.at(-1);
+    workloads.push({
+      items, input_bytes:hot.input_bytes, sessions,
+      summary:{
+        startup:distribution(sessions.map(s=>s.startup_ms)),
+        open:distribution(sessions.map(s=>s.open_ms)),
+        cold_producer:distribution(sessions.map(s=>s.cold_producer_ms)),
+        warm_consumer_save:distribution(hot.warm_consumer_edits.map(s=>s.save_ms)),
+        warm_consumer_run:distribution(hot.warm_consumer_edits.map(s=>s.run_ms)),
+        warm_consumer_edit_and_run:distribution(hot.warm_consumer_edits.map(s=>s.save_and_run_ms)),
+        explicit_run_all:distribution(hot.explicit_run_all.map(s=>s.elapsed_ms)),
+      }
+    });
+  }
+  console.log(JSON.stringify({
+    schema_version:1,
+    boundary:"Node loopback Lab HTTP API, including request and response JSON, native worker compilation/loading and actual cell execution; no browser rendering",
+    measured_at:new Date().toISOString(),environment:env,workloads
+  },null,2));
+}
+
+main().catch(error=>{console.error(error);process.exitCode=1;});

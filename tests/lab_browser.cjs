@@ -50,12 +50,14 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     for(const k of kernelPaths)await register("kernel",k);
     await page.getByLabel("Kernel",{exact:true}).selectOption({label:"threshold_profile · external-low"});
     await text("#kernel-indicator","external-low");
-    await page.getByRole("button",{name:"Run Report",exact:true}).click();
+    await page.getByLabel("Cell actions for Report").click();
+    await page.getByRole("button",{name:"Run prerequisites and cell",exact:true}).click();
     await text(".rich strong","3");
     await page.getByLabel("Kernel",{exact:true}).selectOption({label:"threshold_profile · external-high"});
     await text("#kernel-indicator","external-high");
     await page.locator('.cell[data-number="3"] .stale-mark').waitFor({state:"visible"});
-    await page.getByRole("button",{name:"Run Report",exact:true}).click();
+    await page.getByLabel("Cell actions for Report").click();
+    await page.getByRole("button",{name:"Run prerequisites and cell",exact:true}).click();
     await text(".rich strong","1");
     await page.locator('.cell[data-number="3"] .stale-mark').waitFor({state:"hidden"});
 
@@ -63,18 +65,20 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     fs.unlinkSync(path.join(notebooks,"measurements.txt"));
     await page.getByRole("button",{name:"Edit Threshold",exact:true}).click();
     const editor=page.getByLabel("Cell Rust source",{exact:true});
-    await editor.fill("let threshold=35;\n");
+    await editor.fill("let threshold=35u32;\n");
     await text(".editor-shadow .syn-keyword","let");
     await page.getByRole("button",{name:"rustfmt",exact:true}).click();
     await text("#status","Formatted");
-    assert.match(await editor.inputValue(),/let threshold = 35;/);
+    assert.match(await editor.inputValue(),/let threshold = 35u32;/);
     assert.match(fs.readFileSync(file,"utf8"),/threshold = cutoff\(\)/);
     await page.getByRole("button",{name:"Save",exact:true}).click();
     await text("#status","Saved");
+    await page.getByRole("button",{name:"Run Threshold",exact:true}).click();
+    await text("#status","Ran 02");
     await page.getByRole("button",{name:"Run Report",exact:true}).click();
     await text(".rich strong","2");
-    await text("#status","Reused 01");
-    assert.match(fs.readFileSync(file,"utf8"),/let threshold = 35;/);
+    await text("#status","Ran 03");
+    assert.match(fs.readFileSync(file,"utf8"),/let threshold = 35u32;/);
 
     // Formatter for whole notebook and adding/deleting cells.
     await page.getByLabel("Workspace actions").click();

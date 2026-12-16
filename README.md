@@ -1,4 +1,4 @@
-# Workbench Lab v0.10.1
+# Workbench Lab v0.10.2
 
 A local, Rust-powered browser notebook for ordinary Rust source files. Workbench is a single installable Rust application; Python and Node are not runtime requirements.
 
@@ -18,7 +18,7 @@ Open **http://127.0.0.1:8765**. If `workbench-lab` isn't on your PATH, add Cargo
 | **Shift+Enter / Shift-click Run** | Shift+Enter saves, runs and advances; it appends a cell at the end. Shift-click Run always inserts a fresh cell below after success. A failure stays on the current cell. Markdown saves/renders and advances without executing. |
 | **Ctrl/⌘+Enter** | Run the current Rust cell without advancing. |
 | **Run all** | Run Rust cells in source order, stopping at the first failure. The error appears below the cell that produced it. |
-| **Run prerequisites and cell** | Native Rust only, in the cell’s **⋯** menu. Explicitly run missing or stale dependencies and then the selected cell. Current prerequisite outputs are reused. |
+| **Run prerequisites and cell** | In the cell’s **⋯** menu. Run missing or stale dependencies and then the selected cell. Current prerequisite outputs are reused. |
 | **Undo / redo a cell** | Use Ctrl/⌘+Z and Ctrl/⌘+Shift+Z in the editor (Ctrl+Y also redoes), or the cell’s **⋯** menu. Unsaved edits are handled first. Saved history follows the cell across save, run, reorder, and reopening in the same Lab session. Saving a new edit clears redo only for that cell. Notebook toolbar Undo is separate. Neither history reverses execution side effects. |
 | **New file** | Ctrl/⌘+N opens the name prompt if the browser delivers the shortcut. If it opens a browser window instead, use Ctrl/⌘+Alt+N or **＋** next to Files. |
 | **Open Path / Register Cargo kernel** | Choose files, folders or package manifests independently. |
@@ -27,13 +27,13 @@ Open **http://127.0.0.1:8765**. If `workbench-lab` isn't on your PATH, add Cargo
 
 The terminal uses the same notebook engine: `workbench-lab path/to/notebook.rs cells`, `workbench-lab path/to/notebook.rs run 2`, or `workbench-lab path/to/notebook.rs run-all`. The retired separate prefix-replay and explicit-function DAG implementations aren't included. Compatible earlier ZIPs remain available separately.
 
-## Native Rust sessions
+## Native sessions are the only execution mode
 
-Choose the Cargo kernel entry prefixed **Native Rust ·** to retain owned Rust values across cell runs, including tensors from dependencies such as Candle. Workbench compiles the selected code with Rust against a shared environment for that registered kernel. Editing a consumer does not rerun its producers; stale or missing inputs require an explicit run.
+Open an ordinary `.rs` notebook; no source marker or mode selection is required. Choose **Standalone Rust** for the standalone environment or register a Cargo manifest and choose that kernel by name. Workbench compiles the requested cell against the selected environment and keeps its owned values in the notebook worker’s memory. Editing or running a consumer does not silently rerun its producers. For stale or missing inputs, run the producer yourself or choose **Run prerequisites and cell** explicitly.
 
-There is no special Workbench build feature or Candle-only syntax. Register your project’s Cargo manifest, then select its Native Rust entry in Lab. The optional `// workbench: native` marker selects this mode for the file, without changing what ordinary Cargo compiles. Original Cargo entries keep JSON snapshots for compatible exports.
+This release removes the old JSON checkpoint engine. Existing saved source and Cargo registrations still work, but old checkpoints are not live state; rerun producers in the new session. JSON still carries UI requests and results, not native values. Older `--native` CLI flags and `native:` kernel-key prefixes are accepted for compatibility; neither selects a separate engine. The CLI can use a project’s dependencies with `--manifest-path Cargo.toml`.
 
-Try the [Candle example](examples/candle/src/main.rs) with the [Native Rust quickstart and architecture diagram](docs/native-rust.md). Native mode is experimental: not every way of splitting valid Rust code across cells is supported. GPU execution depends on your own Cargo dependency configuration and compatible hardware. See [verification](VERIFICATION.md) for the tested scope.
+Try the [Candle example](examples/candle/src/main.rs) with the [native quickstart and architecture diagram](docs/native-rust.md). The native engine is still experimental at arbitrary cross-cell boundaries. It can retain mutable Rust objects, which means running a consumer can change an earlier value. Source edits and undo do not roll those changes back. See [verification](VERIFICATION.md) for the tested scope and the [performance report](benchmark.md) for the measured workloads.
 
 ## Editor shortcuts
 
@@ -56,7 +56,7 @@ These commands act on the current line or selected lines, as in [VS Code](https:
 
 Try `workbench-lab lab examples/neighbors`, then open **notebook.rs** and use **Run all**. It imports `support/summary.rs`, reads `measurements.txt` and writes `summary.txt` beside the notebook. The working directory for notebook code is the notebook's parent. Supported file-backed top-level modules stay linked to their original file; a Rust helper change makes cached outputs stale. Changes to runtime data are deliberate: rerun the loading cell.
 
-For the standard kernel, a valid Rust-only notebook works directly with `rustc`. Lab compiles the selected cell and its inferred dependencies, plus items shared outside `main`. Unrelated broken cells do not block that run. To update a binding from another cell, rebind it (for example `let score = score + 2;`) rather than mutating it in place, which can leave later cells reading the earlier value. Use a whole-file `rustc` or Cargo check when you want to verify the standalone program. This version keeps Cargo as the route for modules outside the notebook directory or complex workspaces. Compile-time includes should use Cargo or an explicit, well-defined path; see [design.md](design.md).
+A valid Rust-only notebook works directly with `rustc`. Lab compiles the selected cell against the shared environment. Earlier bodies may be checked as type witnesses, but they do not run. Unrelated broken cells do not block an isolated run. Changes to a file cursor, mutable value, or other side effect are real and can persist until that value is regenerated or the session restarts. Use a whole-file `rustc` or Cargo check when you want to verify standalone behavior. This version keeps Cargo as the route for modules outside the notebook directory or complex workspaces. Compile-time includes should use Cargo or an explicit, well-defined path; see [design.md](design.md).
 
 ## Markdown and extensions
 
@@ -74,8 +74,12 @@ Try the offline extension with `workbench-lab lab examples/neighbors --extension
 
 To use Copilot, open it from a cell’s **⋯** menu, review the exact prompt and choose **Send reviewed prompt to GitHub**. Dependency source is optional, and outputs are suggestions, never automatic edits. Live authenticated Copilot was not tested. See [EXTENSIONS.md](EXTENSIONS.md) for the contribution schema and platform details.
 
+## Native performance
+
+On the measured Linux x64 host, a warm consumer edit and rerun over a resident 100,000-integer vector took **239 ms median / 440 ms p95**, including compilation and local HTTP. None of the 40 warm edits across the two fixtures reran its producer. See the [methodology and results](benchmark.md) and [raw timings](bench/results.json); these are not macOS, GPU, or cross-version speedup figures.
+
 ## Checks and contribution
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [VERIFICATION.md](VERIFICATION.md), [design-flow.md](design-flow.md), and [plans.md](plans.md). The runnable [benchmark harness](bench/bench.cjs) and [v0.6 baseline](benchmark.md) are retained for comparisons. The project is [Apache-2.0 licensed](LICENSE). See [OPEN-SOURCE.md](OPEN-SOURCE.md) for release checks and [THIRD_PARTY.md](THIRD_PARTY.md) for the dependency inventory.
+See [CONTRIBUTING.md](CONTRIBUTING.md), [VERIFICATION.md](VERIFICATION.md), [design-flow.md](design-flow.md), and [plans.md](plans.md). See the [native performance report](benchmark.md) for the benchmark workflow, measurements, and scope. The project is [Apache-2.0 licensed](LICENSE). See [OPEN-SOURCE.md](OPEN-SOURCE.md) for release checks and [THIRD_PARTY.md](THIRD_PARTY.md) for the dependency inventory.
 
 The server binds to loopback. Run only trusted notebooks, Cargo kernels and extensions. This is not an execution sandbox.

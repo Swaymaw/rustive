@@ -33,7 +33,7 @@ impl __WbLoan {
     where F: ::std::ops::Fn(*mut __wb_env::State) -> ::std::result::Result<T, __WbError>
     {
         self.held.as_mut().and_then(|v| v.downcast_mut()).ok_or_else(|| {
-            format!("Cell {} has incompatible native types. Rerun it and its dependencies.", self.key+1).into()
+            format!("Cell {} has incompatible native types. Give ambiguous producer bindings an explicit type (for example, 2usize), then rerun the producer and its dependencies.", self.key+1).into()
         })
     }
 }

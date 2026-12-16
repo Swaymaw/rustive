@@ -58,6 +58,9 @@ impl Engine {
     fn run(&mut self, n: usize) -> Value {
         self.ask(json!({"action":"run","cell":n}))
     }
+    fn run_prerequisites(&mut self, n: usize) -> Value {
+        self.ask(json!({"action":"run_with_prerequisites","cell":n}))
+    }
 }
 impl Drop for Engine {
     fn drop(&mut self) {
@@ -79,7 +82,7 @@ fn comment_cells_infer_values_and_do_not_replay_unrelated_work() {
 "#;
     println!("{other}");
     // %% Parameters
-    let limit = 2;
+    let limit = 2usize;
     // %% Result
     let result = data.lines().filter(|line| line.len() >= limit).count();
     println!("**{result}**");
@@ -102,31 +105,41 @@ fn comment_cells_infer_values_and_do_not_replay_unrelated_work() {
     assert!(String::from_utf8_lossy(&full.stdout).ends_with("**2**\n"));
 
     let mut engine = Engine::start(&path);
-    let first = engine.run(4);
+    let cold = engine.run(4);
+    assert_eq!(
+        cold["activity"],
+        json!([{"cell":4,"status":"failed"}]),
+        "{cold}"
+    );
+    assert_eq!(cold["cells"][0]["resident_stats"]["runs"], 0);
+    assert!(cold["cells"][3]["output"]["stderr"]
+        .as_str()
+        .unwrap()
+        .contains("missing or stale"));
+    let first = engine.run_prerequisites(4);
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["cells"].as_array().unwrap().len(), 4);
     assert_eq!(
         first["activity"],
-        json!([{"cell":1,"status":"ran"},{"cell":3,"status":"ran"},{"cell":4,"status":"ran"}])
+        json!([{"cell":1,"status":"ran"},{"cell":3,"status":"ran"},{"cell":4,"status":"ran"}]),
+        "{first}"
     );
     assert_eq!(first["cells"][3]["output"]["stdout"], "**2**\n");
     fs::remove_file(dir.0.join("input")).unwrap();
-    dir.update(&source.replace("let limit = 2;", "\n    let limit = 3;"));
-    let next = engine.run(4);
+    dir.update(&source.replace("let limit = 2usize;", "\n    let limit = 3usize;"));
+    let next = engine.run_prerequisites(4);
     assert_eq!(
         next["activity"],
         json!([{"cell":1,"status":"reused"},{"cell":3,"status":"ran"},{"cell":4,"status":"ran"}]),
         "{next}"
     );
+    assert_eq!(next["cells"][0]["resident_stats"]["runs"], 1);
     assert_eq!(next["cells"][3]["output"]["stdout"], "**1**\n");
     let warm = engine.run(4);
-    assert_eq!(
-        warm["activity"],
-        json!([{"cell":1,"status":"reused"},{"cell":3,"status":"reused"},{"cell":4,"status":"ran"}])
-    );
+    assert_eq!(warm["activity"], json!([{"cell":4,"status":"ran"}]));
     engine.ask(json!({"action":"invalidate","cell":1}));
     let failed = engine.run(4);
-    assert_eq!(failed["activity"], json!([{"cell":1,"status":"failed"}]));
+    assert_eq!(failed["activity"], json!([{"cell":4,"status":"failed"}]));
     assert!(!failed["cells"][3]["cached"].as_bool().unwrap());
 }
 
@@ -158,7 +171,7 @@ fn main() {
 "####,
     );
     let mut engine = Engine::start(&path);
-    let state = engine.run(3);
+    let state = engine.run_prerequisites(3);
     assert_eq!(state["ok"], true, "{state}");
     assert_eq!(state["cells"].as_array().unwrap().len(), 3);
     assert_eq!(state["cells"][1]["deps"], json!([]));
@@ -183,31 +196,22 @@ fn compiler_diagnostics_are_attached_to_the_cell_that_caused_them() {
     );
 
     dir.update("fn main() {\n// %% source\nlet owned = String::from(\"abc\");\nlet borrowed = owned.as_str();\n// %% use\nprintln!(\"{borrowed}\");\n}\n");
-    let standalone = engine.run(1);
-    assert_eq!(
-        standalone["activity"],
-        json!([{"cell":1,"status":"ran"}]),
-        "{standalone}"
-    );
-    // This borrow can run as a local, but a cell that actually imports the
-    // borrowed binding requires owned serializable output from cell 1.
-    let borrowed = engine.run(2);
+    // A reference to another local cannot outlive the producer closure.
+    let borrowed = engine.run(1);
     assert_eq!(borrowed["ok"], true, "{borrowed}");
     assert_eq!(
         borrowed["activity"],
         json!([{"cell":1,"status":"failed"}]),
         "{borrowed}"
     );
+    let error = borrowed["cells"][0]["output"]["stderr"].as_str().unwrap();
     assert!(
-        borrowed["cells"][0]["output"]["stderr"]
-            .as_str()
-            .unwrap()
-            .contains("E0515"),
+        error.contains("E0515") || error.contains("E0597"),
         "{borrowed}"
     );
 
     dir.update("fn main() {\n// %% source\nlet owned = String::from(\"abc\");\nlet borrowed = owned.clone();\n// %% use\nprintln!(\"{borrowed}\");\n}\n");
-    let fixed = engine.run(2);
+    let fixed = engine.run_prerequisites(2);
     assert_eq!(fixed["cells"][1]["output"]["stdout"], "abc\n", "{fixed}");
 }
 
@@ -217,25 +221,29 @@ fn inferred_structural_values_and_shadowing_rebind_correctly() {
     let path = dir.update(
         r#"fn main() {
     // %% first
-    let (left, right) = (92u32, vec![1,2,3]);
+    let (left, right) = (92u32, vec![1u8,2,3]);
     // %% second
     let left = left + 1;
-    let combined = (left, right);
+    let combined = (left, right.clone());
     // %% report
-    let x: (u32, Vec<u8>) = combined;
+    let x: (u32, Vec<u8>) = combined.clone();
     println!("{} {:?}", x.0, x.1);
 }
 "#,
     );
     let mut engine = Engine::start(&path);
-    let result = engine.run(3);
+    let result = engine.run_prerequisites(3);
     assert_eq!(result["ok"], true, "{result}");
-    assert_eq!(result["cells"][0]["values"]["left"], 92);
-    assert_eq!(
-        result["cells"][1]["values"]["combined"],
-        json!([93, [1, 2, 3]])
+    assert_eq!(result["cells"][0]["cached"], true);
+    assert_eq!(result["cells"][1]["cached"], true);
+    assert!(
+        result["cells"][0]["values"].is_null(),
+        "native values must not be serialized for preview"
     );
-    assert_eq!(result["cells"][2]["output"]["stdout"], "93 [1, 2, 3]\n");
+    assert_eq!(
+        result["cells"][2]["output"]["stdout"], "93 [1, 2, 3]\n",
+        "{result}"
+    );
 }
 
 #[test]
@@ -329,7 +337,7 @@ fn syntax_error_in_referenced_producer_and_runtime_error_in_dependency_are_local
     let source = "fn main() {\n// %% Producer\nlet a = ;\n// %% Consumer\nprintln!(\"{a}\");\n}\n";
     let path = dir.update(source);
     let mut engine = Engine::start(&path);
-    let state = engine.run(2);
+    let state = engine.run_prerequisites(2);
     assert_eq!(state["cells"][1]["inputs"], json!({"1":["a"]}), "{state}");
     assert_eq!(
         state["activity"],
@@ -341,7 +349,7 @@ fn syntax_error_in_referenced_producer_and_runtime_error_in_dependency_are_local
         .unwrap()
         .contains("Rust syntax"));
     dir.update(&source.replace("let a = ;", "let a = \"nope\".parse::<u32>().unwrap();"));
-    let state = engine.run(2);
+    let state = engine.run_prerequisites(2);
     assert_eq!(
         state["activity"],
         json!([{"cell":1,"status":"failed"}]),
@@ -364,7 +372,7 @@ fn append_preserves_cell_outputs_and_reuses_upstream_work() {
     let path = dir.update(source);
     fs::write(dir.0.join("input"), "cached").unwrap();
     let mut engine = Engine::start(&path);
-    let state = engine.run(2);
+    let state = engine.run_prerequisites(2);
     assert_eq!(state["cells"][1]["output"]["stdout"], "cached\n", "{state}");
     fs::remove_file(dir.0.join("input")).unwrap();
     dir.update(&source.replace("}\n", "// %% New cell\n\n}\n"));
@@ -374,7 +382,54 @@ fn append_preserves_cell_outputs_and_reuses_upstream_work() {
     let state = engine.run(2);
     assert_eq!(
         state["activity"],
-        json!([{"cell":1,"status":"reused"},{"cell":2,"status":"ran"}]),
+        json!([{"cell":2,"status":"ran"}]),
         "{state}"
     );
+}
+
+#[test]
+fn defaulted_producer_type_requires_annotation_not_replay() {
+    let dir = Project::new();
+    let source = "fn main() {\n// %% Producer\nlet limit = 2;\n// %% Consumer\nlet size: usize = limit;\nprintln!(\"{size}\");\n}\n";
+    let path = dir.update(source);
+    let mut engine = Engine::start(&path);
+    let produced = engine.run(1);
+    assert_eq!(
+        produced["activity"],
+        json!([{"cell":1,"status":"ran"}]),
+        "{produced}"
+    );
+    let mismatch = engine.run(2);
+    assert_eq!(
+        mismatch["activity"],
+        json!([{"cell":2,"status":"failed"}]),
+        "{mismatch}"
+    );
+    assert_eq!(mismatch["cells"][0]["resident_stats"]["runs"], 1);
+    let diagnostic = mismatch["cells"][1]["output"]["stderr"].as_str().unwrap();
+    assert!(
+        diagnostic.contains("incompatible native types") && diagnostic.contains("2usize"),
+        "{mismatch}"
+    );
+
+    dir.update(&source.replace("let limit = 2;", "let limit = 2usize;"));
+    let stale = engine.run(2);
+    assert_eq!(
+        stale["activity"],
+        json!([{"cell":2,"status":"failed"}]),
+        "{stale}"
+    );
+    assert_eq!(stale["cells"][0]["resident_stats"]["runs"], 1);
+    assert_eq!(
+        engine.run(1)["activity"],
+        json!([{"cell":1,"status":"ran"}])
+    );
+    let corrected = engine.run(2);
+    assert_eq!(
+        corrected["activity"],
+        json!([{"cell":2,"status":"ran"}]),
+        "{corrected}"
+    );
+    assert_eq!(corrected["cells"][0]["resident_stats"]["runs"], 2);
+    assert_eq!(corrected["cells"][1]["output"]["stdout"], "2\n");
 }

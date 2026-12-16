@@ -2,7 +2,7 @@
 
 ![Native Rust architecture: the notebook is compiled against one private environment; each selected cell module runs in one resident child process and accesses owned values through type-checked bindings.](native-rust.svg)
 
-Workbench has two ways to run the same plain `.rs` notebook. The **standard Cargo kernel** keeps its existing JSON checkpoints for compatible exports. **Native Rust** compiles notebook cells with `rustc` against the registered Cargo kernel, and retains actual Rust values for the life of the notebook session. Candle is one example, not a special Workbench adapter.
+Workbench uses one runtime for all plain `.rs` notebooks. It compiles cells with `rustc` against the standalone environment or your chosen Cargo kernel, and retains actual Rust values for the life of the notebook session. The kernel selector chooses dependencies, not an execution mode. Candle is one example, not a special Workbench adapter. JSON carries app requests and results, not tensor or value checkpoints.
 
 ## Open the Candle example
 
@@ -14,10 +14,9 @@ cargo fetch --locked --manifest-path examples/candle/Cargo.toml
 workbench-lab lab examples/candle --port 8765
 ```
 
-In Lab, choose **Register Cargo kernel** and select `examples/candle/Cargo.toml`. Open `src/main.rs` and select **Native Rust · workbench-candle-example**, or the name you used for the registered kernel. Run **Produce** once, then **Consume**. The consumer prints `20`. It is ordinary Candle code:
+In Lab, choose **Register Cargo kernel** and select `examples/candle/Cargo.toml`. Open `src/main.rs` and select **workbench-candle-example**, or the name you used for the registered kernel. Run **Produce** once, then **Consume**. The consumer prints `20`. It is ordinary Candle code:
 
 ```rust
-// workbench: native
 use candle_core::{Device, Tensor};
 
 fn main() -> candle_core::Result<()> {
@@ -32,17 +31,17 @@ fn main() -> candle_core::Result<()> {
 }
 ```
 
-The marker is optional when you choose Native Rust in Lab. If you use it, place it on the first nonblank line. It selects the execution mode for this source file but does not select a Cargo package or device. Remove the marker and choose the original Cargo kernel to use JSON snapshots. Older `// workbench: candle` comments are accepted as native-mode aliases; legacy GPU-suffixed comments are rejected until you replace the marker and select the GPU in ordinary Rust.
+No marker is required. Plain `// workbench: native`, `// workbench: candle` and `// workbench: candle cpu` comments remain compatible but do not switch kernels. A legacy GPU-suffixed Candle marker reports an error: remove it and express the device in normal Rust and the project's Cargo manifest. Previous JSON checkpoints do not become native values; run the producers again in this release.
 
 ### Terminal access
 
-For an external dependency, supply both the execution mode and the manifest before the command:
+For external dependencies, supply the Cargo manifest before the command:
 
 ```sh
-workbench-lab examples/candle/src/main.rs --native --manifest-path examples/candle/Cargo.toml run-all
+workbench-lab examples/candle/src/main.rs --manifest-path examples/candle/Cargo.toml run-all
 ```
 
-Omit `run-all` from the same command to start an interactive session; then use `run 1` and `run 2` in that session. Separate CLI invocations, and terminal and browser sessions, do not share live values.
+Omit `run-all` from the same command to start an interactive session; then use `run 1` and `run 2` in that session. Separate CLI invocations, and terminal and browser sessions, do not share live values. The former `--native` flag is accepted as a compatibility alias; it does not select a different runtime.
 
 The example runs without Workbench too:
 
@@ -50,7 +49,7 @@ The example runs without Workbench too:
 cargo run --locked --manifest-path examples/candle/Cargo.toml
 ```
 
-Native Lab builds project the selected package into a private host-target Cargo build and use Cargo offline. The first run can take longer while that environment is compiled. Fetch the package dependencies first; Workbench itself does not install Candle, CUDA, or Metal libraries. For an example with external dependencies, register its Cargo manifest in Lab or pass it to the terminal command; the default std-only kernel does not automatically import neighboring dependencies.
+Native Lab builds project the selected package into a private host-target Cargo build and use Cargo offline. The first run can take longer while that environment is compiled. Fetch the package dependencies first; Workbench itself does not install Candle, CUDA, or Metal libraries. For an example with external dependencies, register its Cargo manifest in Lab or pass it to the terminal command; Standalone Rust does not automatically import neighboring dependencies.
 
 ## What happens on edit or run?
 
@@ -62,7 +61,7 @@ Native Lab builds project the selected package into a private host-target Cargo 
 | Explicitly rerun a producer | Publish the new value on success. Change the example’s producer to `let c = (&a + 1f64)?.matmul(&b)?;` and run Produce and Consume to change `c[0,0]` from 20 to 32. |
 | Restart the session | Discard the live worker and its values; run the producers again. The source file stays unchanged. |
 
-In a cell’s **⋯** menu, **Run prerequisites and cell** explicitly runs missing dependencies before the selected cell, reusing current ones. **Run all** explicitly executes the notebook in source order. Neither action is implicit in single-cell **Run**. Undo and redo edit source, not past side effects.
+In a cell’s **⋯** menu, **Run prerequisites and cell** runs missing or stale dependencies before the selected cell, reusing current ones. **Run all** explicitly executes the notebook in source order. Neither action is implicit in single-cell **Run**. Undo and redo edit source, not past side effects. When a cell advances an imported file cursor or mutates a resident value, the next consumer can see the changed state. A later execution error is not a transaction rollback. The dependency graph tracks source references, not arbitrary changes through aliases or external I/O. If another consumer needs to reflect a mutation, rerun it explicitly. If you need a fresh starting value, rerun its producer or restart the session.
 
 ## What stays native?
 
@@ -72,6 +71,8 @@ In a cell’s **⋯** menu, **Run prerequisites and cell** explicitly runs missi
 
 New cell code is checked by the Rust compiler, but notebook exports and imports are still generated. Experimental limits include unusual Cargo layouts and build flags that do not project into the private host build, inferred types that cannot be shared across module boundaries, closures outside supported forms, arbitrary moves from earlier cells, and references whose borrow would escape a cell. Prefer owned bindings. For a custom type used across cells, define it in the registered project’s library or an ordinary Cargo dependency so both modules use the same type identity. Not every valid Rust program can be partitioned at arbitrary cell boundaries; a regular Cargo run remains the standalone correctness check. No user-authored `unsafe` is required.
 
+A producer compiles independently. If a literal has no local type context, Rust may default `let limit = 2;` to `i32`, while a later cell expects `usize`. Workbench reports the mismatch instead of casting or rerunning the producer. Write `let limit: usize = 2;` (or `2usize`), then rerun the producer explicitly.
+
 ## CPU, Metal and CUDA
 
 Choose the device in **your Rust code**, and enable the correct backend on **your Cargo dependency**. For Candle, that means `Device::Cpu` on CPU, `Device::new_metal(0)?` with Candle’s `metal` feature on a compatible Mac, or `Device::new_cuda(0)?` with its `cuda` feature and a compatible NVIDIA driver/toolkit. These are not Workbench feature flags. In Lab use a registered manifest that enables the dependency feature for that configuration; a one-off `cargo run --features ...` does not change what is configured in the registered manifest.
@@ -80,4 +81,4 @@ The tensor, its device and any live allocation are owned by Candle/Rust inside t
 
 Run only notebooks and Cargo packages you trust. Native Rust modules and build scripts run with your account’s privileges; separating the child process does not sandbox them. See [security](../SECURITY.md).
 
-[Compatibility note for earlier Candle links](resident-tensors.md).
+[Compatibility note for earlier Candle links](resident-tensors.md) · [Native performance report](../benchmark.md).

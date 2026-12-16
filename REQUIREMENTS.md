@@ -1,6 +1,14 @@
 # Workbench Lab acceptance
 
-## v0.10.1 native Rust acceptance
+## v0.10.2 acceptance
+
+1. Every standalone notebook and registered Cargo kernel uses the same native session machinery in Lab and the CLI. Neither default construction nor a missing marker uses the retired JSON checkpoint engine. Kernel keys are canonical without a mode prefix; accept old prefixed keys and the old terminal flag when supplied.
+2. Single-cell Run never executes a prerequisite. An explicit prerequisite run reuses ready producers and evaluates missing or stale ones. Run All is an explicit complete execution, stops at the first failure, and preserves prior successful outputs from that run.
+3. Keep owned values in the native worker and use checked types when retrieving them. Source changes invalidate dependent values; restart discards the session. A mutation through a live binding is real and is not reversed by saving or undoing source.
+4. Keep ordinary Rust source executable by its own Cargo project. The old GPU marker must fail with guidance to configure the project's own Cargo dependency and Rust device constructor, not a CPU fallback.
+5. Verify the native-only runtime, Lab API and browser, and package install without treating Linux CPU checks as proof of GPU or other platform support. Install browser test dependencies and Chromium before launching tests. Report a reproducible benchmark with cold, warm and edited-cell timing separated.
+
+## Historical v0.10.1 native Rust acceptance
 
 1. Store owned values in a dedicated notebook worker. Compile user Rust against the registered, shared dependency build without an operation allowlist, Candle-specific Workbench features, or serialization of native values.
 2. A selected run never executes producers implicitly. Editing a producer marks dependents stale. Explicit prerequisite execution is separate and reuses current inputs; restart discards the live session.

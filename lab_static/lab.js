@@ -162,7 +162,6 @@ function kernelMenu(tab) {
   if (!tab?.rust) select.append(element("option","","Select a Rust file"));
   for (const k of (tab?.rust?kernels:[])) {
     const standard=element("option","",k.name); standard.value=k.id; select.append(standard);
-    const native=element("option","","Native Rust · "+k.name); native.value="native:"+k.id; select.append(native);
   }
   if (tab?.rust) select.value=tab.kernel;
   $("kernel-indicator").textContent = tab?.rust ? tab.kernel_name || "Local kernel" : "Local session";
@@ -422,7 +421,7 @@ function renderCell(cell,tab) {
   if(!cell.undo)undoAction.dataset.inactive="true";
   if(!cell.redo)redoAction.dataset.inactive="true";
   options.append(undoAction,redoAction,button("Add cell below","",()=>cellMutation("add_cell",cell.number)),button("Delete cell","",()=>cellMutation("delete_cell",cell.number)));
-  if(tab.resident&&cell.kind==="rust"&&cell.deps.length) {
+  if(cell.kind==="rust"&&cell.deps.length) {
     options.append(button("Run prerequisites and cell","",()=>{menu.open=false;run(cell.number,true);}));
   }
   for(const ext of extensions.filter(x=>x.enabled)) {
@@ -451,14 +450,8 @@ function renderCell(cell,tab) {
   }
   const outputs=element("div","outputs"+(cell.stale&&!cell.output?.error?" stale":""));
   const out=cell.output?.error?cell.output:cell.cached?cell.output:(cell.last?.output||cell.output);
-  const val=cell.cached?cell.values:cell.last?.values;
   if (out?.stdout) outputs.append(result("OUTPUT",out.stdout,"stdout",true));
   if (out?.stderr && !out.error) outputs.append(result("STDERR",out.stderr,"stderr"));
-  if (val) {
-    const stored = element("details","stored");
-    stored.append(element("summary","","Cached values"),element("pre","",JSON.stringify(val,null,2)));
-    outputs.append(stored);
-  }
   if (cell.output?.error) outputs.append(result("FAILED",[cell.output.error,cell.output.stderr].filter(Boolean).join("\n"),"stderr"));
   if (outputs.childElementCount) card.append(outputs);
   card.append(addStrip(cell,"below"));
@@ -1003,7 +996,7 @@ function showExtension(ext,cell,tab){
   include.disabled=false;
   $("extension-title").textContent=ext.name;
   $("extension-info").textContent=ext.external
-    ?"Only the prompt you review and send is passed to "+ext.name+". Cached values and output are not included."
+    ?"Only the prompt you review and send is passed to "+ext.name+". Live values and output are not included."
       +(rustCopilot?" Upstream source is optional.":"")
       +(rustCopilot&&unsaved?" Dependency information reflects the last save.":"")
     :ext.command?"This trusted local extension starts an OS process. It is not sandboxed.":"This template runs locally without a process or network.";

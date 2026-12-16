@@ -1,19 +1,24 @@
 # Workbench Lab verification
 
-## v0.10.1 Native Rust
+## v0.10.2 native-only release
 
-Use a current Rust toolchain and a native linker for the Native Rust checks. The app does not need Node at runtime; its Lab protocol and browser tests do.
+Use a current Rust toolchain and native linker. The app does not need Node at runtime. To exercise the Rust and browser release checks locally:
 
 ```sh
 cargo fmt --all --check
+cargo clippy --locked --all-targets
 cargo test --locked
 cargo build --locked
 npm ci
 npm run browser:install
 npm test
+bash scripts/install-smoke.sh
+cargo package --list --allow-dirty --locked
 ```
 
-To exercise the optional **example** dependency, not an application feature:
+### Browser CI dependency fix
+
+The test suite imports `playwright-core` as a **Node package** from the locked dependency graph. Installing Chromium without `npm ci` does not install that package; a job in that state can fail with “Cannot find module 'playwright-core'” before any browser test runs. The Linux browser job runs `npm ci`, installs Chromium and its system libraries with `npx --no-install playwright-core install --with-deps chromium`, fetches the Candle demo dependencies, builds Workbench, then runs `npm test`. The Candle API/client coverage uses the same native-only build and needs no app feature. It can also be run locally:
 
 ```sh
 cargo fetch --locked --manifest-path examples/candle/Cargo.toml
@@ -22,24 +27,27 @@ bash scripts/resident-device-smoke.sh cpu
 RNB_TEST_NATIVE_CANDLE=1 node --test --test-concurrency=1 tests/native_browser.cjs
 ```
 
-The native suite uses Lab’s request protocol. Its fixtures cover an open Rust file and a capturing closure reused through consumer recompilation, a dependency-defined opaque Rust type, and the real Candle matrix consumer. Use scalar equality and producer invocation counts as acceptance checks. The ordinary Cargo example should print 20. A stale or reset dependency should require an explicit run rather than automatically invoking the producer.
+### Acceptance checks
 
-Run `bash scripts/install-smoke.sh` and `cargo package --list --allow-dirty --locked` for the source-install and package checks. See [the Native Rust guide](docs/native-rust.md) for how to register a Cargo kernel and select native execution.
+- A plain unmarked notebook and a registered Cargo notebook both use the native worker. A plain requested run does not execute missing prerequisites. Explicit prerequisite execution and Run All are distinct actions.
+- A consumer can be edited and recompiled without reopening its producer’s file, rebuilding its dependency-defined value or tensor, or rerunning that producer. Compare scalar values and producer counts rather than treating a shape or title as proof.
+- A producer change makes dependent values stale, a restart discards live bindings, and a failed compile does not replay other cells. Already executed mutation and I/O are not transactions.
+- Compatibility requests are covered separately: existing `--native` and `native:` inputs are accepted; legacy GPU-suffixed markers produce a migration error instead of silently choosing a device.
+
+See [the native guide](docs/native-rust.md) for workspace setup and the [performance report](benchmark.md) for workloads, timings and benchmark scope.
 
 ### Observed Linux verification
 
-The release passed 14 Rust unit checks and 9 Rust integrations. The standard Node/Chromium run passed all 21 enabled entries; the Candle-only entry was then run with its explicit test environment flag and passed. The source archive also passed the feature-free install and embedded-asset smoke.
+A direct terminal smoke with a binary reporting version `0.10.2` used an unmarked notebook with three cells. It first refused to run cell 2 without cell 1, then ran all three explicitly in a single session: a mutation from 10 to 13 was visible to a subsequent consumer. The same session sequence with the compatibility `--native` flag produced identical output.
 
-On Linux with Rust 1.100.1, the Lab File and capturing-closure test passed: the consumer advanced the same open file across edits, a compiler error did not advance it, and the producer count stayed at one until explicitly requested. The registered Cargo test also retained one opaque counter from a renamed local path dependency across two consumer versions and observed the expected values (12 and 113). The registered Candle test compiled and ran three edited consumers with one producer run; the same live CPU tensor returned 20, 29, and 68. All three targeted Native Rust protocol tests passed without Workbench feature flags.
+The release verification on Linux x86-64 used Rust 1.100.1, Node 24.24.0, the npm lockfile's Playwright Core 1.62.1, and official Chrome for Testing Headless Shell 151.0.7922.34. The release checks passed 14 Rust unit tests and 10 Rust integrations. The Node runner passed all 22 entries (21 substantive scenarios and the test helper), including native Candle CPU integration and the real browser. Targeted tests also verified implicit nearest-manifest selection for an aliased Cargo dependency and the sole native kernel for a plain unmarked source file. The type-mismatch regression verified an ambiguous producer literal is not coerced or silently replayed; an explicit `usize` annotation and user-run producer repairs it.
 
-The terminal `--native --manifest-path` check also matched ordinary Cargo output for an aliased path dependency. The browser regression selected Native Rust from the menu for an unmarked file and executed prerequisites explicitly.
-
-Separate Linux worker checks verified that compilation errors leave live state intact, diagnostics map back to source, retired slots are no longer usable, and a changed Rust toolchain identity is refused instead of loading into the existing worker.
+The Playwright CDN returned HTTP 403 in the verification environment, so the exact browser build was supplied from Google's official distribution using the local `CHROMIUM` executable override. There was no package-module override. The GitHub workflow keeps the mandatory Playwright/Chromium installation ahead of tests. Its YAML and setup order were checked locally; a hosted GitHub Actions run was not performed here.
 
 ### Hardware and platform scope
 
-CPU verification is Linux-only. Metal and CUDA builds and device execution were not verified on this host. For a hardware smoke on a matching host, run `bash scripts/resident-device-smoke.sh metal:0` or `bash scripts/resident-device-smoke.sh cuda:0`. For an interactive run, enable the corresponding dependency feature in the notebook’s Cargo manifest, fetch the dependencies, use the appropriate Candle device constructor in the source, and select the registered manifest’s Native Rust kernel. Verify the matrix against a native CPU baseline, recompile only the consuming cell, then check that the producer ran once and scalar readback agrees. Keep compilation time, device work, and readback separate in any performance claim. The app does not provide a device shim or CPU fallback.
+Local verification is Linux CPU. Mac, Windows, Metal and CUDA should not be inferred from Linux results or from the configured CI matrix. For a device smoke on compatible hardware, run `bash scripts/resident-device-smoke.sh metal:0` or `bash scripts/resident-device-smoke.sh cuda:0`. In interactive projects, enable the backend on the notebook’s Cargo dependency and use the corresponding Rust device constructor. Workbench supplies no CPU fallback. Report driver and toolchain versions and distinguish compilation, device execution, synchronization and readback when benchmarking GPU workloads.
 
-## Historical releases
+## Historical scope
 
-The previous v0.10.0 CPU fixture verified a separate Candle-specific adapter. Its feature flags and adapter tests are not checks of the v0.10.1 Native Rust implementation. The earlier [v0.6 benchmark](benchmark.md) is historical and not evidence of current performance. Hosted platform results, native Trash behavior, live Copilot authentication, and CUDA/Metal device results remain separate from local Linux CPU verification.
+v0.10.1 offered the native worker alongside a JSON checkpoint engine. v0.10.0 had a separate Candle adapter. Their mode selectors, application feature flags and test reports do not describe v0.10.2. Likewise, earlier platform or extension setup checks are separate from the local native-only release verification.

@@ -9,17 +9,16 @@
 | `src/lab/{paths,files,picker,history}.rs` | Workspace grants, native Delete and legacy restore, local browse/discovery, and source undo. |
 | `src/auto/{plan,neighbors,kernel}.rs` | Infer dependencies, link file-backed modules and produce scratch Cargo builds. |
 | `src/auto/{native_plan,native_session}.rs` | Native Rust module generation, input freshness, and runtime ownership. |
-| `src/native/{mod.rs,worker.rs,environment.inc,bootstrap.inc}` | Mode marker, shared Cargo environment and compiler, type-checked slots, and child dynamic loader. |
+| `src/native/{mod.rs,worker.rs,environment.inc,bootstrap.inc}` | Legacy source marker validation, shared Cargo environment and compiler, type-checked slots, and child dynamic loader. |
 | `src/notebook*.rs` | Rust-aware delimiter parsing, line-style Markdown and executable-safe migrations. |
 | `src/lab/{extensions,theme}.rs` | Explicit extension registry and one-use consent, theme validation. |
 | `lab_static/{lab.js,render.mjs,menus.mjs}` | Browser interactions, safe rendering/highlighting, resilient menu dismissal. |
 | `extensions/`, `examples/extensions/` | Bundled Copilot manifest and an offline extension example. |
 | `tests/`, `scripts/`, `bench/`, `.github/` | Behavior tests, install smoke, baseline measurements and contributor automation. |
 
-Browser action → host/origin/session check → granted-path and revision validation → comment-cell planner → selected engine → display or diagnostic.
+Browser action → host/origin/session check → granted-path and revision validation → comment-cell planner → native session → display or diagnostic.
 
-- **Standard Cargo path:** build the required Rust slice, read or write compatible checkpoints, and map execution output to source cells.
-- **Native Rust path:** project one private Cargo environment per notebook → generate and compile the selected Rust cell module → load and execute its narrow C entry in the child → read owned bindings through type-checked slots and return display or diagnostics. Earlier body witnesses may be compiled for type inference but are not invoked. Raw pointers and native storage stay inside the child. Edits invalidate dependent results but schedule no runs.
+The native path is the same for standalone Rust and registered Cargo dependencies: build one private dependency environment → compile the selected cell module → load and execute its narrow C entry in the worker → read owned, type-checked slots. Earlier body witnesses may be compiled for inference but are not invoked. Native storage and pointers stay in the worker. JSON encodes the app protocol only. Source edits invalidate dependent bindings without scheduling runs; explicit prerequisite and Run All commands choose broader execution.
 
 Extension action → enabled manifest → show exact input → one-use approval → template or isolated-cwd subprocess → returned suggestion. No automatic application of model output.
 

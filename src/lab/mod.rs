@@ -37,7 +37,7 @@ pub(crate) fn cli_cargo_recipe(path: &Path, manifest: &Path, root: &Path) -> Res
         manifest,
         title: "CLI Cargo".into(),
     };
-    let (_, recipe) = Recipes::new().recipe(&kernel, path, root)?;
+    let (_, recipe) = Recipes::new().recipe(&kernel, path)?;
     let out = root.join("cli-kernel.json");
     atomic(&out, recipe.to_string().as_bytes(), None)?;
     Ok(out)
@@ -133,18 +133,16 @@ impl Lab {
         Ok(id)
     }
     fn session(&mut self, path: &Path, key: &str) -> Result<&mut Runtime> {
-        let native = key.starts_with("native:");
-        let base = key.strip_prefix("native:").unwrap_or(key);
-        let (generation, cfg) = if base == "std" {
+        let (generation, cfg) = if key == "std" {
             (key.into(), None)
         } else {
             let kernel = self
                 .registry
                 .kernels
                 .iter()
-                .find(|k| k.id == base)
+                .find(|k| k.id == key)
                 .ok_or("Register or select a Cargo kernel.")?;
-            let (gen, cfg) = self.recipes.recipe(kernel, path, &self.temp.0)?;
+            let (gen, cfg) = self.recipes.recipe(kernel, path)?;
             (gen, Some(cfg))
         };
         let id = (path.to_owned(), key.to_owned());
@@ -167,10 +165,7 @@ impl Lab {
                     Ok(file)
                 })
                 .transpose()?;
-            let session = Session::new(path, recipe.as_deref()).map(|mut s| {
-                s.prefer_native(native);
-                s
-            });
+            let session = Session::new(path, recipe.as_deref());
             if let Some(file) = recipe {
                 let _ = fs::remove_file(file);
             }
@@ -368,9 +363,10 @@ impl Lab {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| self.registry.default_kernel(&file));
-        let base_key = key.strip_prefix("native:").unwrap_or(&key);
-        let kernel = self.registry.kernels.iter().find(|k| k.id == base_key);
-        if base_key != "std" && kernel.is_none() {
+        // Normalize links/state sent by v0.10.1 without creating a second worker.
+        let key = key.strip_prefix("native:").unwrap_or(&key).to_owned();
+        let kernel = self.registry.kernels.iter().find(|k| k.id == key);
+        if key != "std" && kernel.is_none() {
             return Err("The Cargo kernel is not registered.".into());
         }
         let kernel_name = kernel.map_or("Standalone Rust".into(), |k| k.title.clone());
@@ -581,17 +577,6 @@ impl Lab {
                 .collect::<Vec<_>>()
         });
         let undo = self.history.label(&file).map(str::to_owned);
-        let native = key.starts_with("native:") || crate::native::marker(&source);
-        let key = if native && !key.starts_with("native:") {
-            format!("native:{key}")
-        } else {
-            key
-        };
-        let kernel_name = if native {
-            format!("Native Rust · {kernel_name}")
-        } else {
-            kernel_name
-        };
         let describe = |state: &mut Value| {
             state["undo"] = json!(undo);
             state["kernel"] = json!(key);
@@ -651,7 +636,7 @@ impl Lab {
     }
     fn edition(&mut self, k: Option<paths::Kernel>, notebook: &Path) -> Result<String> {
         if let Some(k) = k {
-            let (_, config) = self.recipes.recipe(&k, notebook, &self.temp.0)?;
+            let (_, config) = self.recipes.recipe(&k, notebook)?;
             flag(&config, "edition")
         } else {
             Ok("2021".into())

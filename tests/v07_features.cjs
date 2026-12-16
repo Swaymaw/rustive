@@ -70,7 +70,7 @@ test("standalone CLI and Lab share sibling modules and notebook-relative files",
     assert.equal(fs.readFileSync(path.join(tmp,"summary.txt"),"utf8"),"total=7\n");
 
     fs.writeFileSync(path.join(tmp,"support","summary.rs"),"pub fn total(_: &[i32]) -> i32 { 33 }\n");
-    const edited=await s.api("run",{path:notebook,revision:initial.revision,cell:3});
+    const edited=await s.api("run_with_prerequisites",{path:notebook,revision:initial.revision,cell:3});
     assert.equal(edited.ok,true,JSON.stringify(edited));
     assert.match(edited.cells[2].output.stdout,/Total: 33/);
     assert.deepEqual(edited.activity.map(x=>x.status),["ran","ran"]);
@@ -78,6 +78,6 @@ test("standalone CLI and Lab share sibling modules and notebook-relative files",
     assert.equal(cli.status,0,cli.stderr);
     assert.match(cli.stdout,/Read/);
     const version=spawnSync(binary,["--version"],{encoding:"utf8",cwd:os.tmpdir()});
-    assert.match(version.stdout,/0\.10\.1/);
+    assert.match(version.stdout,/0\.10\.2/);
   }finally{await s.close();fs.rmSync(tmp,{recursive:true,force:true});}
 });

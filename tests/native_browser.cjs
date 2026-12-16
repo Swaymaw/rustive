@@ -29,9 +29,14 @@ async function fixture(t, filename, source, setup, kernel) {
   const start=await server.api("start");
   const file=start.entries[0].path+"/"+filename;
   const standard=kernel?start.kernels.find(k=>k.id!=="std").id:"std";
-  let state=await server.api("open",{path:file,kernel:"native:"+standard});
+  assert.deepEqual(start.kernels.map(k=>k.id),kernel?["std",standard]:["std"]);
+  let state=await server.api("open",{path:file});
   assert.equal(state.ok,true,JSON.stringify(state));
-  assert.match(state.kernel,/^native:/);
+  assert.equal(state.kernel,standard);
+  assert.match(state.resident.mode,/native rust/i);
+  const compatible=await server.api("open",{path:file,kernel:"native:"+standard});
+  assert.equal(compatible.kernel,standard);
+  assert.equal(compatible.resident.generation,state.resident.generation);
   return {
     get state(){return state;},
     async action(kind, data={}){
@@ -127,10 +132,11 @@ test("Cargo-selected Candle retains exact tensor without a Workbench feature",{s
     await book.action("run",{cell:2});
     assert.equal(Number(book.state.cells[1].output.stdout.trim()),expected,JSON.stringify(book.state));
     assert.equal(book.state.cells[0].resident_stats.runs,1);
+    assert.equal(book.state.cells[0].values ?? null,null);
   }
 });
 
-test("browser can pick Native Rust for a plain unmarked file",async t=>{
+test("browser runs a plain unmarked file in its sole native Standard Rust kernel",async t=>{
   const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"playwright-core");
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"wb-native-ui-"));
   const root=path.join(tmp,"notebooks");
@@ -154,8 +160,9 @@ println!("{}", f(7));
   await page.goto(server.origin);
   await page.locator("#tree button[data-path]").filter({hasText:"notebooks"}).click();
   await page.locator("#tree button[data-path]").filter({hasText:"plain.rs"}).click();
-  await page.locator("#kernel").selectOption("native:std");
-  await page.waitForFunction(()=>document.querySelector("#kernel-indicator")?.textContent.includes("Native Rust"));
+  await page.waitForFunction(()=>document.querySelector("#kernel")?.value==="std");
+  assert.deepEqual(await page.locator("#kernel option").evaluateAll(options=>options.map(o=>o.value)),["std"]);
+  await page.waitForFunction(()=>document.querySelector("#kernel-indicator")?.textContent.includes("Standalone Rust"));
   await page.getByRole("button",{name:"Run Use",exact:true}).click();
   await page.getByText(/missing or stale/).waitFor();
   await page.getByLabel("Cell actions for Use").click();

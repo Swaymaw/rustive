@@ -92,7 +92,7 @@ impl Recipes {
             cache: BTreeMap::new(),
         }
     }
-    pub fn recipe(&mut self, k: &Kernel, notebook: &Path, temp: &Path) -> Result<(String, Value)> {
+    pub fn recipe(&mut self, k: &Kernel, notebook: &Path) -> Result<(String, Value)> {
         let manifest = k.manifest.canonicalize().map_err(|e| e.to_string())?;
         if manifest != k.manifest {
             return Err("Manifest path changed. Register it again.".into());
@@ -224,9 +224,6 @@ impl Recipes {
                 args.join(", ")
             ));
         }
-        if names.contains("__rnb_transport") {
-            return Err("Reserved crate name __rnb_transport.".into());
-        }
         if let Some(lib) = lib {
             let name = text(lib, "name")?;
             if names.contains(&name.replace('-', "_")) {
@@ -239,9 +236,6 @@ impl Recipes {
                 q(&cwd.to_string_lossy())
             ));
         }
-        rows.entry(None)
-            .or_default()
-            .push("\"__rnb_transport\" = {path = \"__rnb_transport\"}".into());
         let mut sections = String::new();
         for (target, mut entries) in rows {
             entries.sort();
@@ -274,11 +268,10 @@ impl Recipes {
             }
         }
         snapshot.push_str(&sections);
-        let target = temp.join("targets").join(&k.id);
         let lock = workspace.join("Cargo.lock");
         Ok((
             hash(&snapshot),
-            json!({"edition":text(pkg,"edition")?,"sections":sections,"cwd":cwd,"target":target,"lock":if lock.is_file(){Some(lock)}else{None}}),
+            json!({"edition":text(pkg,"edition")?,"sections":sections,"cwd":cwd,"lock":if lock.is_file(){Some(lock)}else{None}}),
         ))
     }
 }

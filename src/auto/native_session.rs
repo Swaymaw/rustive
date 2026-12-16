@@ -11,7 +11,6 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct State {
-    active: bool,
     generation: u64,
     current: BTreeSet<usize>,
     retired: BTreeSet<usize>,
@@ -20,17 +19,6 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn configure(&mut self, active: bool) {
-        if self.active != active {
-            self.reset();
-            self.active = active;
-        }
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
-
     pub fn is_current(&self, cell: usize) -> bool {
         self.current.contains(&cell)
     }
@@ -40,9 +28,6 @@ impl State {
     }
 
     pub fn description(&self) -> Value {
-        if !self.active {
-            return Value::Null;
-        }
         json!({"mode":"native Rust","generation":self.generation,"available":true})
     }
 

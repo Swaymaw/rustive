@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_BUILD_JOBS: 2
+      RNB_TEST_NATIVE_CANDLE: 1
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -39,22 +40,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx playwright-core install --with-deps chromium
-      - run: cargo build --locked
-      - run: npm test
-
-  native-cargo-candle:
-    runs-on: ubuntu-latest
-    env:
-      CARGO_BUILD_JOBS: 2
-      RUST_TEST_THREADS: 2
-      RNB_TEST_NATIVE_CANDLE: 1
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+      - run: npx --no-install playwright-core install --with-deps chromium
       - run: cargo fetch --locked --manifest-path examples/candle/Cargo.toml
       - run: cargo build --locked
-      - run: node --test tests/native_browser.cjs
+      - run: npm test
