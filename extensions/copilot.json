@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "copilot",
+  "name": "GitHub Copilot",
+  "description": "Ask Copilot about a reviewed cell excerpt. The approved prompt is sent to GitHub.",
+  "runner": {
+    "kind": "command",
+    "program": "copilot",
+    "args": ["--available-tools=ask_user", "--no-ask-user", "--deny-tool=read,write,shell,url,memory",
+      "--disable-builtin-mcps", "--no-custom-instructions", "--no-auto-update", "--sync-session=off",
+      "--no-color", "--silent", "-p", "{prompt}"]
+  }
+}

@@ -1,13 +1,9 @@
 "use strict";
+import {element,rich,result,paintMarkdown,paint} from "/render.mjs";
+import "/menus.mjs";
 const $ = id => document.getElementById(id);
 const number = n => String(n).padStart(2,"0");
 const token = document.querySelector('meta[name="rnb-token"]').content;
-function element(tag, klass, text) {
-  const node = document.createElement(tag);
-  if (klass) node.className = klass;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 function button(text, klass, action) {
   const node = element("button", klass, text);
   node.addEventListener("click", action);
@@ -16,61 +12,6 @@ function button(text, klass, action) {
 }
 // Deliberately no HTML passthrough, links, images or scriptable attributes.
 // Supports a small subset of Markdown using text nodes and fixed elements.
-function inline(node, text) {
-  const tokens = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
-  let end = 0;
-  for (const m of text.matchAll(tokens)) {
-    node.append(document.createTextNode(text.slice(end, m.index)));
-    if (m[0][0] === "`") node.append(element("code", "", m[0].slice(1,-1)));
-    else if (m[0].startsWith("**")) node.append(element("strong", "", m[0].slice(2,-2)));
-    else node.append(element("em", "", m[0].slice(1,-1)));
-    end = m.index + m[0].length;
-  }
-  node.append(document.createTextNode(text.slice(end)));
-}
-function rich(text) {
-  const node = element("div", "rich");
-  const clean = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"");
-  let fence = null, list = null, paragraph = [];
-  const flush = () => {
-    if (!paragraph.length) return;
-    const p = element("p");
-    inline(p, paragraph.join("\n"));
-    node.append(p);
-    paragraph = [];
-  };
-  for (const line of clean.split("\n")) {
-    if (line.startsWith("```")) {
-      flush(); list = null;
-      if (fence === null) fence = [];
-      else { node.append(element("pre", "", fence.join("\n"))); fence = null; }
-      continue;
-    }
-    if (fence !== null) { fence.push(line); continue; }
-    const head = line.match(/^(#{1,6})\s+(.+)$/);
-    const item = line.match(/^\s*([-*]|\d+\.)\s+(.+)$/);
-    if (head) {
-      flush(); list = null;
-      const h = element("h" + Math.min(5, head[1].length + 2));
-      inline(h, head[2]); node.append(h);
-    } else if (item) {
-      flush();
-      const tag = item[1].endsWith(".") ? "OL" : "UL";
-      if (list?.tagName !== tag) { list = element(tag.toLowerCase()); node.append(list); }
-      const li = element("li"); inline(li, item[2]); list.append(li);
-    } else if (!line.trim()) { flush(); list = null; }
-    else { list = null; paragraph.push(line); }
-  }
-  flush();
-  if (fence !== null) node.append(element("pre", "", fence.join("\n")));
-  return node;
-}
-function result(heading, content, type, formatted=false) {
-  const box = element("div", "output " + type);
-  box.append(element("div", "output-label", heading));
-  box.append(formatted ? rich(content) : element("pre", "", content));
-  return box;
-}
 const tabs = new Map();
 let active = null;
 let kernels = [];
@@ -82,6 +23,10 @@ let fileAction = null;
 let pickerMode = "folder";
 let pickerState = null;
 let discovered = null;
+let extensions = [];
+let switches = {};
+let extensionChoice = null;
+let extensionTicket = null;
 const expanded = new Set();
 
 const current = () => tabs.get(active);
@@ -170,16 +115,20 @@ function tree(rows) {
     } else choose.addEventListener("click",()=>openPath(row.path));
     rowNode.append(choose);
     const topLevel=!row.path.includes("/");
-    if (row.kind==="folder" || !topLevel) {
+    if (row.kind==="folder" || !topLevel || row.kind==="rust") {
       const menu=element("details","file-menu"),summary=element("summary","","⋯"),actions=element("div");
       summary.setAttribute("aria-label","File actions for "+row.name);
       if(row.kind==="folder"){
         actions.append(button("New file","",()=>{menu.open=false;fileDialog("create_path",row,"file");}),
           button("New folder","",()=>{menu.open=false;fileDialog("create_path",row,"folder");}));
       }
+      actions.append(button("Copy path","",()=>{menu.open=false;void copyPath(row.path);}));
       if(!topLevel)actions.append(button("Rename","",()=>{menu.open=false;fileDialog("rename_path",row);}),
-        button("Move to Trash","",()=>{menu.open=false;void trashPath(row);}));
-      menu.append(summary,actions);rowNode.append(menu);
+        button("Delete…","danger-action",()=>{menu.open=false;void trashPath(row);}));
+      menu.append(summary,actions);
+      const copy=button("⧉","tree-copy",()=>copyPath(row.path));
+      copy.setAttribute("aria-label","Copy path for "+row.name);copy.title="Copy absolute path";
+      rowNode.append(copy,menu);
     }
     li.append(rowNode);ul.append(li);
     if(row.kind==="folder"&&expanded.has(row.path)){
@@ -194,7 +143,7 @@ function tree(rows) {
 async function scan(which="start") {
   await task("Reading workspace…",async()=>{
     const data=await api(which);
-    kernels=data.kernels; mounts=data.mounts||[]; discovered=data.discovered||discovered;
+    kernels=data.kernels; mounts=data.mounts||[]; discovered=data.discovered||discovered;extensions=data.extensions||[];
     $("tree").replaceChildren(tree(data.entries));
     render();
     status(kernels.length+" kernels available");
@@ -367,6 +316,9 @@ function renderCell(cell,tab) {
   summary.setAttribute("aria-label","Cell actions for "+cell.label);
   const options=element("div");
   options.append(button("Add cell below","",()=>cellMutation("add_cell",cell.number)),button("Delete cell","",()=>cellMutation("delete_cell",cell.number)));
+  for(const ext of extensions.filter(x=>x.enabled)) {
+    options.append(button(ext.name,"extension-item",()=>{menu.open=false;showExtension(ext,cell,tab);}));
+  }
   menu.append(summary,options);
   if(cell.kind!=="markdown")actions.append(go);
   actions.append(up,down,menu);
@@ -459,41 +411,6 @@ $("restart").addEventListener("click",async()=>{
   });
 });
 
-const keywords=new Set(("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while abstract become box do final macro override priv try typeof unsized virtual yield").split(" "));
-const rustTypes=new Set(("bool char str u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 String Vec Option Result Some None Ok Err Box").split(" "));
-function paint(node,code){
-  // A safe lexer, not a parser. Match raw and quoted literals before line
-  // comments; nested block comments are consumed as one token.
-  const pieces=document.createDocumentFragment();
-  function emit(text,kind){pieces.append(kind?element("span","syn-"+kind,text):document.createTextNode(text));}
-  const token=/\/\/[^\n]*|\/\*|(?:br|cr|r)(#{0,255})"|(?:b|c)?"(?:\\[\s\S]|[^"\\])*"?|(?:b)?'(?:\\(?:u\{[0-9A-Fa-f_]+\}|x[0-9A-Fa-f]{2}|.)|[^'\\\n])'|(?:r#)?[_\p{ID_Start}][_\p{ID_Continue}]*!?|0(?:x[0-9a-fA-F_]+|b[01_]+|o[0-7_]+)(?:[iu](?:8|16|32|64|128|size))?|\d[\d_]*(?:\.(?!\.)[\d_]+)?(?:[eE][+-]?[\d_]+)?(?:[fiu](?:8|16|32|64|128|size))?/gu;
-  let cursor=0;
-  for(let m;(m=token.exec(code));){
-    emit(code.slice(cursor,m.index));
-    let end=token.lastIndex, type="";
-    const t=m[0];
-    if(t.startsWith("//"))type="comment";
-    else if(t==="/*"){
-      let depth=1;
-      while(end<code.length&&depth){
-        if(code.startsWith("/*",end)){depth++;end+=2;}
-        else if(code.startsWith("*/",end)){depth--;end+=2;}
-        else end++;
-      }
-      type="comment";
-    } else if(m[1]!==undefined) {
-      const delimiter='"'+m[1], next=code.indexOf(delimiter,end);
-      end=next<0?code.length:next+delimiter.length; type="string";
-    } else if(/^(?:b|c)?["']/.test(t))type="string";
-    else if(/^\d/.test(t))type="number";
-    else if(t.endsWith("!"))type="macro";
-    else if(keywords.has(t))type="keyword";
-    else if(rustTypes.has(t)||/^[A-Z][A-Za-z0-9_]*$/.test(t))type="type";
-    emit(code.slice(m.index,end),type);
-    token.lastIndex=end;cursor=end;
-  }
-  emit(code.slice(cursor)); node.replaceChildren(pieces);
-}
 async function formatDraft(){
   if(!draft)return;
   await task("Formatting with rustfmt…",async()=>{
@@ -526,13 +443,24 @@ async function cellMutation(action,cell,extra={}){
 }
 async function advance(n,wasEditing){
   let focus=null;
-  await task("Saving and moving to next cell…",async()=>{
+  await task("Running cell "+number(n)+"…",async()=>{
     if(!(await commitDraft()))return;
-    const cell=current()?.cells?.find(c=>c.number===n+1);
-    if(!cell){status("Already at the last cell");render();return;}
+    let tab=current();
+    const previous=tab?.cells?.find(c=>c.number===n);
+    if(!previous)return;
+    if(previous.kind!=="markdown"){
+      const state=await api("run",{path:active,kernel:tab.kernel,revision:tab.revision,cell:n});
+      receive(state);
+      if(!state.ok||!state.activity?.some(a=>a.cell===n&&a.status==="ran")||state.activity.some(a=>a.status==="failed")){
+        focus='.cell[data-number="'+n+'"] .cell-code';return;
+      }
+      tab=current();
+    }
+    const cell=tab?.cells?.find(c=>c.number===n+1);
+    if(!cell){status((previous.kind==="markdown"?"Saved ":"Ran ")+number(n)+" · Last cell");render();focus='.cell[data-number="'+n+'"] .cell-code';return;}
     if(wasEditing){startEdit(cell);focus="textarea";}
     else{render();focus='.cell[data-number="'+cell.number+'"] .cell-code';}
-    status("Cell "+number(cell.number));
+    status((previous.kind==="markdown"?"Saved ":"Ran ")+number(n)+" · Cell "+number(cell.number));
   });
   if(focus)document.querySelector(focus)?.focus();
 }
@@ -551,25 +479,6 @@ async function undo(){
     const state=await api("undo",{path:active,kernel:tab.kernel,revision:tab.revision});
     receive(state);if(state.ok)status("Undid "+label);
   });
-}
-function paintMarkdown(node,source){
-  const fragment=document.createDocumentFragment();
-  let fenced=false;
-  for(const ln of source.split("\n")){
-    const fence=/^\s*```/.test(ln), heading=/^\s*#{1,6}\s/.test(ln);
-    if(fence||fenced||heading){fragment.append(element("span",fence||fenced?"syn-string":"syn-keyword",ln));if(fence)fenced=!fenced;}
-    else {
-      let end=0;
-      for(const result of ln.matchAll(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)|^\s*(?:[-*+]|\d+\.|>)\s)/g)){
-        fragment.append(document.createTextNode(ln.slice(end,result.index)),
-          element("span",result[0][0]==="`"?"syn-string":"syn-macro",result[0]));
-        end=result.index+result[0].length;
-      }
-      fragment.append(document.createTextNode(ln.slice(end)));
-    }
-    fragment.append(document.createTextNode("\n"));
-  }
-  node.replaceChildren(fragment);
 }
 function discoveredList(){
   const box=$("discovered");box.replaceChildren();
@@ -640,12 +549,13 @@ $("pick-up").addEventListener("click",()=>{if(pickerState?.parent)loadPicker(pic
 $("pick-mode").addEventListener("click",()=>{pickerMode=pickerMode==="folder"?"notebook":"folder";loadPicker(pickerState?.directory);});
 $("pick-folder").addEventListener("click",()=>{if(pickerState?.directory)registerAbsolute(pickerState.directory);});
 $("scan-kernels").addEventListener("click",()=>task("Scanning Cargo manifests…",async()=>{discovered=await api("scan_kernels");discoveredList();status("Cargo scan complete");}));
-const colors=new Set(["background","surface","sidebar","text","muted","border","editor","hover","focus","keyword","string","comment","number","macro","type"]);
-const sizes={font_size:[11,24,1],code_size:[10,23,1],line_height:[1.2,2.2,.01],sidebar_width:[170,400,1],radius:[0,20,1]};
+const colors=new Set(["background","surface","sidebar","text","muted","border","editor","hover","focus","keyword","string","comment","number","macro","type","accent","accent_ink","accent_soft","success","danger"]);
+const sizes={font_size:[11,24,1],code_size:[10,23,1],line_height:[1.2,2.2,.01],sidebar_width:[170,400,1],radius:[0,24,1],navigator_indent:[8,32,1],cell_gap:[8,32,1]};
 let themeDefaults={};
 function themeFields(config){
   const root=$("theme-fields");root.replaceChildren();
   for(const [key,value] of Object.entries(config)){
+    if(key==="extensions")continue;
     const label=element("label","",""+key.replaceAll("_"," "));let input;
     if(colors.has(key)){input=element("input");input.type="color";}
     else if(sizes[key]){input=element("input");input.type="number";[input.min,input.max,input.step]=sizes[key];input.required=true;}
@@ -674,7 +584,7 @@ function registrationRows(){
 async function showSettings(){
   await task("Opening settings…",async()=>{
     const result=await api("theme");
-    themeDefaults=result.defaults;themeFields(result.theme);registrationRows();
+    themeDefaults=result.defaults;switches=result.theme.extensions||{};extensions=result.extensions||[];themeFields(result.theme);extensionControls();registrationRows();
     $("theme-error").hidden=true;$("settings-dialog").showModal();status("Settings");
   });
 }
@@ -683,10 +593,13 @@ $("theme-reset").addEventListener("click",()=>themeFields(themeDefaults));
 $("theme-form").addEventListener("submit",e=>{
   e.preventDefault();
   const currentTheme={};
-  for(const [k,v] of new FormData(e.currentTarget))currentTheme[k]=sizes[k]?Number(v):v;
+  for(const [k,v] of new FormData(e.currentTarget))if(!k.startsWith("extension-"))currentTheme[k]=sizes[k]?Number(v):v;
+  currentTheme.extensions={...switches};
+  for(const input of $("extension-list").querySelectorAll("input[type=checkbox]"))currentTheme.extensions[input.dataset.id]=input.checked;
   void task("Saving theme…",async()=>{
     try{
-      await api("save_theme",{theme:currentTheme});
+      const saved=await api("save_theme",{theme:currentTheme});
+      switches=saved.theme.extensions||{};extensions=saved.extensions||[];render();
       $("theme-css").href="/theme.css?v="+Date.now();
       $("settings-dialog").close();status("Theme saved");
     }catch(err){$("theme-error").hidden=false;$("theme-error").textContent=err.message;}
@@ -723,13 +636,13 @@ $("file-form").addEventListener("submit",e=>{
   });
 });
 async function trashPath(row){
-  if(!window.confirm("Move "+row.name+" to Trash? You can restore it from the menu."))return;
+  if(!window.confirm("Delete "+row.name+" by moving it to the host OS Trash? Restore it in your operating system."))return;
   await task("Moving to Trash…",async()=>{
     if(draft&&!allowDiscard())return;
-    await api("trash_path",{path:row.path});
+    await api("delete_path",{path:row.path,confirm:true});
     for(const p of [...tabs.keys()])if(p===row.path||p.startsWith(row.path+"/"))tabs.delete(p);
-    if(active===row.path||active?.startsWith(row.path+"/"))active=null;
-    await updateTree();status("Moved to Trash");
+    if(active===row.path||active?.startsWith(row.path+"/"))active=[...tabs.keys()].at(-1)||null;
+    await updateTree();status("Moved to system Trash");
   });
 }
 async function fillTrash(){
@@ -744,4 +657,64 @@ async function fillTrash(){
 }
 $("show-trash").addEventListener("click",()=>{document.querySelector(".menu").open=false;void task("Reading Trash…",async()=>{await fillTrash();$("trash-dialog").showModal();status("Trash");});});
 $("close-trash").addEventListener("click",()=>$("trash-dialog").close());
+
+async function copyPath(path){
+  try{
+    const {absolute}=await api("copy_path",{path});
+    try{
+      if(!navigator.clipboard?.writeText)throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(absolute);status("Copied absolute path");
+    }catch{
+      $("copy-value").value=absolute;$("copy-dialog").showModal();$("copy-value").select();
+    }
+  }catch(err){error(err.message);}
+}
+$("close-copy-dialog").addEventListener("click",()=>$("copy-dialog").close());
+function extensionControls(){
+  const list=$("extension-list");list.replaceChildren();
+  for(const ext of extensions){
+    const row=element("label","extension-toggle"),check=element("input");
+    check.type="checkbox";check.dataset.id=ext.id;check.checked=!!switches[ext.id];
+    const meta=element("span");meta.append(element("strong","",ext.name),element("small","",ext.description));
+    row.append(check,meta);list.append(row);
+  }
+}
+function extensionStage(message){
+  const node=$("extension-error");node.hidden=!message;node.textContent=message||"";
+}
+function showExtension(ext,cell,tab){
+  extensionChoice=ext;extensionTicket=null;
+  $("extension-title").textContent=ext.name;
+  $("extension-info").textContent=ext.external?"Only the prompt you review and send is passed to GitHub Copilot.":ext.command?"This trusted local extension starts an OS process. It is not sandboxed.":"This template runs locally without a process or network.";
+  $("extension-input").value=cell.kind==="markdown"?cell.markdown:editableText(cell,tab);
+  $("extension-question").value="Explain this cell and suggest one improvement.";
+  $("extension-preview").hidden=true;
+  $("extension-output").hidden=true;
+  $("run-extension").dataset.inactive="true";$("run-extension").disabled=true;
+  extensionStage("");$("extension-dialog").showModal();$("extension-question").focus();
+}
+function revokePrompt(){
+  extensionTicket=null;$("extension-preview").hidden=true;
+  $("run-extension").dataset.inactive="true";$("run-extension").disabled=true;
+}
+$("close-extension").addEventListener("click",()=>$("extension-dialog").close());
+for(const id of ["extension-input","extension-question"])$(id).addEventListener("input",revokePrompt);
+$("preview-extension").addEventListener("click",()=>task("Reviewing extension input…",async()=>{
+  try{
+    const res=await api("extension_preview",{id:extensionChoice.id,input:$("extension-input").value,question:$("extension-question").value});
+    extensionTicket=res.ticket;$("extension-preview").textContent=res.preview;$("extension-preview").hidden=false;
+    $("run-extension").textContent=res.external?"Send reviewed prompt to GitHub":"Run reviewed prompt";
+    delete $("run-extension").dataset.inactive;
+    extensionStage("");status("Review the exact input before running");
+  }catch(e){extensionStage(e.message);}
+}));
+$("run-extension").addEventListener("click",()=>task("Running approved extension…",async()=>{
+  if(!extensionTicket)return;
+  const ticket=extensionTicket;revokePrompt();extensionStage("");
+  try{
+    const result=await api("extension_run",{ticket,confirm:true});
+    $("extension-output").replaceChildren(rich(result.output));$("extension-output").hidden=false;
+    status(result.name+" replied. No source was changed.");
+  }catch(e){extensionStage(e.message);status("Extension did not complete");}
+}));
 scan();

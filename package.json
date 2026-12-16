@@ -1,0 +1,8 @@
+{
+  "name": "workbench-lab-browser-tests",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test --test-concurrency=2 tests/*.cjs", "browser:install": "playwright-core install chromium"},
+  "devDependencies": {"playwright-core": "1.62.1"}
+}

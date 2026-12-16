@@ -10,6 +10,7 @@ pub struct Cell {
 }
 
 pub struct Notebook {
+    #[cfg(test)]
     source: String,
     pub(crate) close_brace: usize,
     pub cells: Vec<Cell>,
@@ -122,13 +123,15 @@ impl Notebook {
             })
             .collect();
         Ok(Self {
+            #[cfg(test)]
             source,
             close_brace: close,
             cells,
         })
     }
 
-    pub fn prefix(&self, n: usize) -> Result<String, String> {
+    #[cfg(test)]
+    fn prefix(&self, n: usize) -> Result<String, String> {
         let cell = n
             .checked_sub(1)
             .and_then(|i| self.cells.get(i))

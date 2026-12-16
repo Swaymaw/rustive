@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "id": "outline",
+  "name": "Local outline",
+  "description": "Preview a local Markdown checklist and cell excerpt. No subprocess or network.",
+  "runner": {
+    "kind": "template",
+    "template": "## Local outline\n\n- Check the inputs\n- Check the computation\n- Check the outputs\n\n~~~rust\n{{input}}\n~~~"
+  }
+}

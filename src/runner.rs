@@ -9,7 +9,6 @@ use std::{
 static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const MAX_OUTPUT: u64 = 1024 * 1024;
 pub(crate) const COMPILER_LIMIT: Duration = Duration::from_secs(120);
-pub(crate) const PROGRAM_LIMIT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
@@ -61,11 +60,6 @@ impl Stage {
     }
 }
 
-pub struct Run {
-    pub compiler: Stage,
-    pub program: Option<Stage>,
-}
-
 pub(crate) fn capture(mut command: Command, scratch: &Path, limit: Duration) -> io::Result<Stage> {
     let out = scratch.join("stdout");
     let err = scratch.join("stderr");
@@ -111,43 +105,4 @@ pub(crate) fn capture(mut command: Command, scratch: &Path, limit: Duration) -> 
         stdout: read(&out)?,
         stderr: read(&err)?,
     })
-}
-
-pub fn execute(path: &Path, prefix: &str) -> Result<Run, String> {
-    let scratch = Scratch::new().map_err(|e| format!("Creating scratch directory: {e}"))?;
-    let generated = scratch.0.join("input.rs");
-    let binary = scratch
-        .0
-        .join(format!("notebook{}", std::env::consts::EXE_SUFFIX));
-    fs::write(&generated, prefix).map_err(|e| format!("Writing generated program: {e}"))?;
-    let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
-    let cwd = path.parent().ok_or("Notebook needs a parent directory")?;
-    let mut remap = generated.as_os_str().to_os_string();
-    remap.push("=");
-    remap.push(path);
-    rustc
-        .current_dir(cwd)
-        .args([
-            "--edition=2021",
-            "--crate-name",
-            "rnb_cell",
-            "--remap-path-prefix",
-        ])
-        .arg(remap)
-        .arg(&generated)
-        .arg("-o")
-        .arg(&binary);
-    let compiler = capture(rustc, &scratch.0, COMPILER_LIMIT)
-        .map_err(|e| format!("Could not compile with rustc: {e}"))?;
-    let program = if compiler.success() {
-        let mut command = Command::new(binary);
-        command.current_dir(cwd);
-        Some(
-            capture(command, &scratch.0, PROGRAM_LIMIT)
-                .map_err(|e| format!("Could not start compiled notebook: {e}"))?,
-        )
-    } else {
-        None
-    };
-    Ok(Run { compiler, program })
 }

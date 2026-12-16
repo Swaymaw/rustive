@@ -173,6 +173,23 @@ pub fn action(registry: &Registry, cmd: &Value) -> Result<Value> {
             let parent = rel.rsplit_once('/').unwrap().0;
             Ok(json!({"ok":true,"path":format!("{parent}/{n}")}))
         }
+        "delete_path" => {
+            root(registry, rel, false)?;
+            let file = registry.resolve(rel)?;
+            if cmd["confirm"] != true {
+                return Err("Confirm moving this entry to the host OS Trash.".into());
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            {
+                trash::delete(&file).map_err(|e|format!("Host Trash could not accept this item; nothing was permanently deleted: {e}"))?;
+                Ok(json!({"ok":true,"destination":"system-trash"}))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            {
+                let _ = file;
+                Err("Host OS Trash is not available on this platform. No file was deleted.".into())
+            }
+        }
         "trash_path" => {
             let mount = root(registry, rel, false)?;
             let file = registry.resolve(rel)?;

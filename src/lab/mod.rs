@@ -1,3 +1,4 @@
+mod extensions;
 mod files;
 mod history;
 mod paths;
@@ -36,6 +37,7 @@ struct Lab {
     sessions: BTreeMap<(PathBuf, String), Runtime>,
     order: VecDeque<(PathBuf, String)>,
     theme: Value,
+    extensions: extensions::Extensions,
     text_edit: bool,
     history: history::History,
 }
@@ -47,7 +49,7 @@ fn flag(v: &Value, k: &str) -> Result<String> {
 }
 
 impl Lab {
-    fn new(state: PathBuf, text_edit: bool) -> Result<Self> {
+    fn new(state: PathBuf, text_edit: bool, extension_dirs: &[PathBuf]) -> Result<Self> {
         fs::create_dir_all(&state).map_err(|e| e.to_string())?;
         let registry_file = state.join("registry.json");
         let registry = if registry_file.exists() {
@@ -69,6 +71,7 @@ impl Lab {
             sessions: BTreeMap::new(),
             order: VecDeque::new(),
             theme,
+            extensions: extensions::Extensions::load(extension_dirs)?,
             text_edit,
             history: history::History::default(),
         })
@@ -84,7 +87,7 @@ impl Lab {
     }
     fn listing(&self, rel: &str) -> Result<Value> {
         Ok(
-            json!({"ok":true,"entries":self.registry.list(rel)?,"kernels":self.registry.kernels(),"mounts":self.registry.mounts,"theme":self.theme,"text_edit":self.text_edit}),
+            json!({"ok":true,"entries":self.registry.list(rel)?,"kernels":self.registry.kernels(),"mounts":self.registry.mounts,"theme":self.theme,"text_edit":self.text_edit,"extensions":self.extensions.list(&self.theme)}),
         )
     }
     fn update_registry<F: FnOnce(&mut Registry) -> Result<String>>(
@@ -206,17 +209,31 @@ impl Lab {
                 return self.listing("");
             }
             "theme" => {
-                return Ok(json!({"ok":true,"theme":self.theme,"defaults":theme::defaults()}))
+                return Ok(
+                    json!({"ok":true,"theme":self.theme,"defaults":theme::defaults(),"extensions":self.extensions.list(&self.theme)}),
+                )
             }
             "save_theme" => {
                 self.theme = theme::store(&self.state.join("theme.json"), v["theme"].clone())?;
-                return Ok(json!({"ok":true,"theme":self.theme}));
+                self.extensions.revoke();
+                return Ok(
+                    json!({"ok":true,"theme":self.theme,"extensions":self.extensions.list(&self.theme)}),
+                );
+            }
+            "extension_preview" => return self.extensions.preview(&v, &self.theme),
+            "extension_run" => return self.extensions.run(&v, &self.theme),
+            "copy_path" => {
+                let real = self.registry.resolve(&rel)?;
+                return Ok(json!({"ok":true,"absolute":real}));
             }
             "trash_list" => {
                 return Ok(json!({"ok":true,"entries":files::trash_list(&self.registry)}))
             }
-            "create_path" | "rename_path" | "trash_path" | "restore_path" => {
-                let old = if matches!(action.as_str(), "rename_path" | "trash_path") {
+            "create_path" | "rename_path" | "delete_path" | "trash_path" | "restore_path" => {
+                let old = if matches!(
+                    action.as_str(),
+                    "rename_path" | "delete_path" | "trash_path"
+                ) {
                     self.registry.resolve(&rel).ok()
                 } else {
                     None
@@ -226,7 +243,10 @@ impl Lab {
                     self.history.clear(&path);
                 }
 
-                if matches!(action.as_str(), "rename_path" | "trash_path") {
+                if matches!(
+                    action.as_str(),
+                    "rename_path" | "delete_path" | "trash_path"
+                ) {
                     self.sessions.retain(|(file, _), _| file.exists());
                     self.order.retain(|(file, _)| file.exists());
                 }
@@ -529,14 +549,16 @@ pub fn serve(args: Vec<OsString>) -> Result<()> {
     let mut port = 8765;
     let mut paths = vec![];
     let mut kernels = vec![];
+    let mut extension_dirs = vec![];
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let data = || format!("Expected value after {}", arg.to_string_lossy());
         match arg.to_str().unwrap_or("") {
             "-h" | "--help" => {
-                println!("Usage: rnb lab [FOLDER_OR_NOTEBOOK] [--root PATH] [--notebook FILE.rs] [--kernel Cargo.toml] [--state-dir PATH] [--port PORT] [--read-only-text]");
+                println!("Usage: workbench-lab lab [FOLDER_OR_NOTEBOOK] [--root PATH] [--notebook FILE.rs] [--kernel Cargo.toml] [--state-dir PATH] [--port PORT] [--extensions-dir PATH] [--read-only-text]");
                 return Ok(());
             }
+            "--extensions-dir" => extension_dirs.push(PathBuf::from(args.next().ok_or_else(data)?)),
             "--text-edit" => text_edit = true,
             "--read-only-text" => text_edit = false,
             "--state-dir" => temp_state = Some(PathBuf::from(args.next().ok_or_else(data)?)),
@@ -563,7 +585,7 @@ pub fn serve(args: Vec<OsString>) -> Result<()> {
             std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config/workbench-lab"))
         })
         .ok_or("Specify --state-dir for the local registry and theme.")?;
-    let mut lab = Lab::new(state, text_edit)?;
+    let mut lab = Lab::new(state, text_edit, &extension_dirs)?;
     for p in paths {
         lab.registry.mount(
             p.canonicalize()
@@ -587,7 +609,18 @@ pub fn serve(args: Vec<OsString>) -> Result<()> {
     let origin = format!("http://{host}");
     let token = entropy()?;
     println!("Open {origin} · Workbench Lab. Only run notebooks and kernels you trust.");
-    for mut req in server.incoming_requests() {
+    // Let sessions release private worker directories on ordinary shutdown.
+    let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signal = stopping.clone();
+    ctrlc::set_handler(move || signal.store(true, std::sync::atomic::Ordering::SeqCst))
+        .map_err(|e| format!("Could not install the local shutdown handler: {e}"))?;
+    while !stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        let Some(mut req) = server
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .map_err(|e| format!("Local server: {e}"))?
+        else {
+            continue;
+        };
         if header(&req, "Host").as_deref() != Some(&host) {
             failure(
                 req,
@@ -610,6 +643,18 @@ pub fn serve(args: Vec<OsString>) -> Result<()> {
                     200,
                     "text/javascript; charset=utf-8",
                     include_str!("../../lab_static/lab.js").into(),
+                ),
+                "/render.mjs" => respond(
+                    req,
+                    200,
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../lab_static/render.mjs").into(),
+                ),
+                "/menus.mjs" => respond(
+                    req,
+                    200,
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../lab_static/menus.mjs").into(),
                 ),
                 "/lab.css" => respond(
                     req,

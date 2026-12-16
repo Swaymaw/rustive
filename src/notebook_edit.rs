@@ -11,12 +11,6 @@ pub fn markdown_label(label: &str) -> Option<&str> {
     }
 }
 
-fn escape(md: &str) -> String {
-    md.replace('~', "~~")
-        .replace("/*", "~o")
-        .replace("*/", "~c")
-}
-
 fn unescape(s: &str) -> String {
     let mut text = String::new();
     let mut chars = s.chars().peekable();
@@ -45,20 +39,54 @@ fn unescape(s: &str) -> String {
 }
 
 fn block(label: &str, md: &str) -> String {
-    format!(
-        "    // %% [md] {label}\n    /* rnb:markdown\n{}\n*/\n\n",
-        escape(md)
-    )
+    let mut out = format!("    // %% [md] {label}\n");
+    if !md.is_empty() {
+        for line in md.split('\n') {
+            let prefix = if line.starts_with("%%") {
+                "    //| "
+            } else {
+                "    // "
+            };
+            out.push_str(prefix);
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+    out
 }
 
 pub fn markdown(code: &str) -> Result<String> {
-    let (_, body) = code
-        .split_once('\n')
-        .ok_or("Markdown cell is missing its block comment.")?;
-    let body = body.trim_start().replace("\r\n", "\n");
-    let body = body.strip_prefix("/* rnb:markdown\n").ok_or(
-        "Markdown cells must contain one /* rnb:markdown block. Edit the Markdown content in Lab.",
-    )?;
+    let Some((_, body)) = code.split_once('\n') else {
+        return Ok(String::new());
+    };
+    let normalized = body.replace("\r\n", "\n");
+    let body = normalized.trim_start();
+    if !body.starts_with("/*") {
+        let mut lines = Vec::new();
+        for line in normalized.trim_end_matches(['\n', '\r']).lines() {
+            let line = line.trim_start_matches([' ', '\t']);
+            if let Some(text) = line
+                .strip_prefix("// ")
+                .or_else(|| line.strip_prefix("//| "))
+            {
+                lines.push(text);
+            } else if let Some(text) = line.strip_prefix("//") {
+                lines.push(text);
+            } else if !line.trim().is_empty() {
+                return Err(
+                    "Markdown cells can contain only line comments (or one legacy Markdown block)."
+                        .into(),
+                );
+            } else {
+                lines.push("");
+            }
+        }
+        return Ok(lines.join("\n"));
+    }
+    let body = body
+        .strip_prefix("/* rnb:markdown\n")
+        .ok_or("Legacy Markdown comments must use /* rnb:markdown.")?;
     let payload = body
         .trim_end()
         .strip_suffix("*/")

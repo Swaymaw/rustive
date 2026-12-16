@@ -1,10 +1,11 @@
-# v0.6 verification
+# v0.7 verification
 
-Linux x86-64, Rust 1.85.1, Node 24, real headless Chromium. The app itself is Rust-only. No macOS, Windows, Safari or human usability test is claimed.
+Verified on Linux with Rust/Cargo 1.85.1, Node, and Chromium. Commands and test dependencies are documented in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-- `cargo test --locked`: 25 Rust tests, including Markdown comment escape/Unicode, implicit-preamble moves, the cell parser, inferred outputs, dependency validation, cache reuse, legacy terminals, source revisions and theme safety.
-- `node --test tests/lab_files.cjs tests/lab_kernels.cjs tests/v06_operations.cjs`: three real-server scenarios for scoped file operations, authored Cargo contexts, non-default port, Markdown round-trip, Run All failure stop, text editing and external-change-safe Undo.
-- `node --test tests/lab_browser.cjs tests/v06_browser.cjs`: two real Chromium browser scenarios. Previous release regression: external kernel selection, syntax highlight and rustfmt, cells, text/Markdown, Trash and restore, themes, narrow layout and restart. New interactions: visual path picker and discovered manifests, Shift+Enter saving and advancing without execution, live Markdown preview, Markdown within the Rust source, ordered Run All, arrows, Undo of edit/move/insert, and an arbitrary UTF-8 extension.
-- `cargo fmt --all --check`, `node --check lab_static/lab.js` and the reproducible [benchmark](benchmark.md).
+- `cargo fmt --all --check` and browser JavaScript syntax checks.
+- `cargo test --locked`: Rust parser, Markdown/legacy migration, module resolution, cache and engine tests. Retired prefix-replay / v0.2 named-function tests are not part of this release.
+- Integration suites in `tests/*.cjs`: browser keyboard/run-and-advance, stale/cached output, outside-click menu dismissal and Escape, Copy Path, system Trash on isolated Linux data, Markdown, real manifests, sibling module changes, and extension controls.
+- `bash scripts/install-smoke.sh`: install via Cargo and launch the installed binary from an unrelated directory. No frontend build step is required.
+- Copilot is validated through a fake CLI that asserts restrictive flags, captures precisely the reviewed prompt, and verifies one-time approval. No GitHub login, network call or subscription was used. macOS Finder Trash, Windows Recycle Bin and hosted GitHub Actions were not run here. The CI matrix is included for the owner to run after creating a public or private repository.
 
-Build with `cargo build --locked` before Node tests. For the browser tests supply Chromium with `CHROMIUM=/path/to/chromium` and install Playwright Core (`npm install --no-save playwright-core`), or set `PLAYWRIGHT_MODULE` to an existing module. These are verification dependencies, not app runtime dependencies.
+Previous measurements remain in [benchmark.md](benchmark.md) as a v0.6 baseline; no new v0.7 performance claim is made.

@@ -1,33 +1,15 @@
-# Workbench Lab v0.6: design flow
-
-```text
-Browser (embedded HTML/CSS/JS)
-  ├─ Picker → names-only local navigation → explicit folder/file grant
-  ├─ Kernel picker → bounded scan → explicit Cargo.toml registration
-  ├─ Edit / move / format / add / delete / undo
-  │    → origin + host + token check → resolve granted path
-  │    → check revision → parse / atomically replace → retain undo preimage
-  └─ Run / Run All → immutable file snapshot
-       → standalone or selected Cargo recipe → validate original Rust
-       → parse comment boundaries + infer lexical bindings
-       → compile wrappers lazily → run ordered Rust cells in worker
-       → owned JSON cache + logs → typed response → browser renders text safely
-```
-
-## Where the code lives
+# Code map and request flow
 
 | Location | Role |
 |---|---|
-| `src/main.rs` | Dispatches legacy terminals, internal engine and Rust Lab server. |
-| `src/lab/mod.rs` | Loopback HTTP, origin/token enforcement, API routing, revision checks and kernel session routing. |
-| `src/lab/paths.rs`, `picker.rs`, `files.rs` | Grants, visual file navigation, bounded discovery, non-overwriting file creation and recoverable Trash. |
-| `src/lab/registry.rs`, `src/auto/kernel.rs` | Cargo metadata, isolated build recipes, dependency generations and worker builds. |
-| `src/lab/history.rs` | Per-file undo on exact known revisions; bounded, session-only preimages. |
-| `src/notebook.rs`, `notebook_edit.rs` | Rust-aware delimiter detection, structural edits, Markdown code/comment round-trip. |
-| `src/auto/plan.rs`, `src/auto/mod.rs`, `runner.rs` | Dependency inference, compile/run order, cached JSON values and diagnostics. |
-| `lab_static/`, `src/lab/theme.rs`, `theme.json` | Workspace, keyboard and pointer interactions, safe previews, styling. |
-| `tests/`, `bench/bench.cjs` | Real runtime and Chromium regression tests, synthetic end-to-end API baseline. |
+| `src/main.rs` | Installed binary dispatches Lab, the terminal frontend and the test engine protocol. |
+| `src/lab/mod.rs` | Local HTTP, origin/token validation, revision checks, kernel routing and browser asset delivery. |
+| `src/lab/{paths,files,picker,history}.rs` | Workspace grants, native Delete and legacy restore, local browse/discovery, and source undo. |
+| `src/auto/{plan,neighbors,kernel}.rs` | Infer dependencies, link file-backed modules and produce scratch Cargo builds. |
+| `src/notebook*.rs` | Rust-aware delimiter parsing, line-style Markdown and executable-safe migrations. |
+| `src/lab/{extensions,theme}.rs` | Explicit extension registry and one-use consent, theme validation. |
+| `lab_static/{lab.js,render.mjs,menus.mjs}` | Browser interactions, safe rendering/highlighting, resilient menu dismissal. |
+| `extensions/`, `examples/extensions/` | Bundled Copilot manifest and an offline extension example. |
+| `tests/`, `scripts/`, `bench/`, `.github/` | Behavior tests, install smoke, baseline measurements and contributor automation. |
 
-## State boundaries
-
-Persisted: source file, local grants, registered Cargo manifests, theme, and per-root Trash entries. Temporary: compiled workers, cell values, stale previews, undo history and open tabs. Only an explicit grant moves a picker path into the file tree. Discovery lists candidate package manifests, not automatically trusted kernels.
+Browser action → host/origin/session check → granted-path and revision validation → parser/plan → worker build → cached execution → typed result → text-only browser rendering. Extension action → enabled manifest → show exact input → one-use approval → template or isolated-cwd subprocess → returned suggestion. No automatic application of model output.

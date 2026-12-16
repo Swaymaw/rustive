@@ -1,4 +1,5 @@
 mod kernel;
+mod neighbors;
 mod plan;
 use crate::{failure, runner};
 use plan::Plan;
@@ -69,6 +70,7 @@ pub(crate) struct Session {
     base: runner::Scratch,
     plan: Option<Plan>,
     built: bool,
+    linked: Option<u64>,
     cache: BTreeSet<usize>,
     logs: BTreeMap<usize, Value>,
     diagnostics: String,
@@ -95,6 +97,7 @@ impl Session {
             base,
             plan: None,
             built: false,
+            linked: None,
             cache: BTreeSet::new(),
             logs: BTreeMap::new(),
             diagnostics: String::new(),
@@ -129,16 +132,33 @@ impl Session {
         if src.len() > 1024 * 1024 {
             return Err("Notebook exceeds 1 MiB".into());
         }
-        if self.plan.as_ref().is_some_and(|p| p.original == src) {
+        let same = self.plan.as_ref().is_some_and(|p| p.original == src);
+        if same && self.linked.is_none() {
             return Ok(());
         }
+        let (_, paths) = neighbors::link(&src, &self.path)?;
+        let linked = (!paths.is_empty())
+            .then(|| neighbors::stamp(&paths))
+            .transpose()?;
+        if same {
+            if self.linked != linked {
+                self.invalidate(self.cache.clone());
+                self.built = false;
+                self.diagnostics.clear();
+            }
+            self.linked = linked;
+            return Ok(());
+        }
+        let dependencies_changed = self.linked != linked;
+        self.linked = linked;
         let plan = Plan::parse(src)?;
         if plan.cells.len() > 128 {
             return Err("At most 128 cells are supported".into());
         }
         if let Some(previous) = &self.plan {
-            let clear =
-                previous.shared_key != plan.shared_key || previous.cells.len() != plan.cells.len();
+            let clear = dependencies_changed
+                || previous.shared_key != plan.shared_key
+                || previous.cells.len() != plan.cells.len();
             let dirty = previous
                 .cells
                 .iter()
@@ -167,8 +187,10 @@ impl Session {
         }
         let plan = self.plan.as_ref().unwrap();
         let root = &self.base.0;
+        let (original_snapshot, _) = neighbors::link(&plan.original, &self.path)?;
         if let Some(kernel) = &self.kernel {
-            fs::write(root.join("src/original.rs"), &plan.original).map_err(|e| e.to_string())?;
+            fs::write(root.join("src/original.rs"), &original_snapshot)
+                .map_err(|e| e.to_string())?;
             let checked = kernel.compile(root, true, &self.path)?;
             self.diagnostics = checked.stderr.clone();
             if !checked.success() {
@@ -180,7 +202,7 @@ impl Session {
             // Check the exact snapshot the graph used, but keep it private; never
             // run the original main or write Cargo output beside the notebook.
             let original = root.join("standalone.rs");
-            fs::write(&original, &plan.original).map_err(|e| e.to_string())?;
+            fs::write(&original, &original_snapshot).map_err(|e| e.to_string())?;
             let mut main_remap = original.as_os_str().to_os_string();
             main_remap.push("=");
             main_remap.push(&self.path);
@@ -205,6 +227,7 @@ impl Session {
         }
         let (generated, mapping) = plan.generate(self.kernel.is_some());
         self.mapping = mapping;
+        let (generated, _) = neighbors::link(&generated, &self.path)?;
         fs::write(root.join("src/main.rs"), generated).map_err(|e| e.to_string())?;
         let built = if let Some(kernel) = &self.kernel {
             kernel.compile(root, false, &self.path)?

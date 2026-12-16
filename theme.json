@@ -1,13 +1,13 @@
 {
-  "background": "#fafaf9",
-  "surface": "#ffffff",
-  "sidebar": "#f5f5f4",
+  "background": "#F5F7FD",
+  "surface": "#FFFFFF",
+  "sidebar": "#EEF2FA",
   "text": "#252525",
-  "muted": "#61615e",
-  "border": "#dededb",
-  "editor": "#f7f7f6",
-  "hover": "#eaeae7",
-  "focus": "#53534e",
+  "muted": "#525E76",
+  "border": "#D8E0F1",
+  "editor": "#F5F7FC",
+  "hover": "#E3E9F8",
+  "focus": "#4054B2",
   "keyword": "#8a3b55",
   "string": "#23664d",
   "comment": "#676d75",
@@ -20,5 +20,15 @@
   "code_size": 13,
   "line_height": 1.54,
   "sidebar_width": 242,
-  "radius": 7
+  "radius": 13,
+  "accent": "#4054B2",
+  "accent_ink": "#FFFFFF",
+  "accent_soft": "#E9EDFF",
+  "success": "#16775A",
+  "danger": "#B43743",
+  "navigator_indent": 16,
+  "cell_gap": 18,
+  "extensions": {
+    "copilot": false
+  }
 }

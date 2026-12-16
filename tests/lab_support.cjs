@@ -4,7 +4,7 @@ const path = require("node:path");
 const {once} = require("node:events");
 const ROOT=path.resolve(__dirname,"..");
 async function boot(args=[],cwd=ROOT){
-  const bin=process.env.RNB_BINARY||path.join(ROOT,"target","debug",process.platform==="win32"?"rnb.exe":"rnb");
+  const bin=process.env.RNB_BINARY||path.join(ROOT,"target","debug",process.platform==="win32"?"workbench-lab.exe":"workbench-lab");
   const child=spawn(bin,["lab","--port","0",...args],{stdio:["ignore","pipe","pipe"],cwd});
   let errors="",line="";
   child.stderr.on("data",s=>errors+=s);

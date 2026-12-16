@@ -19,7 +19,9 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     return path.join(dir,"Cargo.toml");
   });
   const state=path.join(tmp,"state");
-  const tab=await boot(["--state-dir",state,"--text-edit"],tmp);
+  const oldXdg=process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME=path.join(tmp,"xdg");fs.mkdirSync(process.env.XDG_DATA_HOME);
+  const tab=await boot(["--state-dir",state,"--text-edit","--extensions-dir",path.join(ROOT,"examples","extensions")],tmp);
   let browser;
   try{
     browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"],headless:true});
@@ -101,27 +103,44 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     await page.getByRole("button",{name:"Save",exact:true}).click();
     await text(".rich strong","Markdown");
     assert.match(fs.readFileSync(path.join(notebooks,"notes.md"),"utf8"),/\*\*Markdown\*\*/);
-    await page.locator("#tree").getByRole("button",{name:/notebooks/}).click();
+    await page.locator("#tree button[data-path]").filter({hasText:"notebooks"}).click();
     await page.getByLabel("File actions for notes.md").click();
-    await page.getByRole("button",{name:"Move to Trash",exact:true}).click();
-    await text("#status","Moved to Trash");
-    assert.equal(fs.existsSync(path.join(notebooks,"notes.md")),false);
-    await page.getByLabel("Workspace actions").click();
-    await page.getByRole("button",{name:"Trash",exact:true}).click();
-    await page.getByRole("button",{name:"Restore",exact:true}).click();
-    await text("#status","Restored notes.md");
-    await page.getByLabel("Close Trash").click();
-    assert.match(fs.readFileSync(path.join(notebooks,"notes.md"),"utf8"),/Markdown/);
-
-
+    assert.equal(await page.locator('details.file-menu[open]').count(),1);
+    await page.locator("#title").click();
+    assert.equal(await page.locator('details.file-menu[open]').count(),0);
+    await page.getByLabel("File actions for notes.md").click();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator('details.file-menu[open]').count(),0);
+    await page.getByRole("button",{name:"Copy path for notes.md",exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector("#status")?.textContent==="Copied absolute path"||document.querySelector("#copy-dialog")?.open);
+    if(await page.locator("#copy-dialog").evaluate(d=>d.open)){
+      assert.equal(await page.getByLabel("Absolute file path").inputValue(),path.join(notebooks,"notes.md"));
+      await page.getByLabel("Close file path").click();
+    }
+    if(process.platform==="linux"){
+      await page.getByLabel("File actions for notes.md").click();
+      await page.getByRole("button",{name:"Delete…",exact:true}).click();
+      await text("#status","Moved to system Trash");
+      assert.equal(fs.existsSync(path.join(notebooks,"notes.md")),false);
+      assert.match(fs.readFileSync(path.join(tmp,"xdg","Trash","files","notes.md"),"utf8"),/Markdown/);
+    }
     await page.getByRole("button",{name:"Settings",exact:true}).click();
     const form=page.locator("#theme-form");
     await form.locator('input[name="font_size"]').fill("17");
     await form.locator('input[name="keyword"]').fill("#9e1155");
+    await page.getByRole("checkbox",{name:/Local outline/}).check();
     await page.getByRole("button",{name:"Save theme",exact:true}).click();
     await text("#status","Theme saved");
     await page.waitForFunction(()=>getComputedStyle(document.documentElement).fontSize==="17px");
     assert.equal(JSON.parse(fs.readFileSync(path.join(state,"theme.json"),"utf8")).keyword,"#9e1155");
+    await page.getByLabel("Cell actions for Report").click();
+    await page.getByRole("button",{name:"Local outline",exact:true}).click();
+    await page.getByRole("button",{name:"Review prompt",exact:true}).click();
+    await text("#extension-preview","Threshold report");
+    await page.getByRole("button",{name:"Run reviewed prompt",exact:true}).click();
+    await text("#extension-output","Local outline");
+    await page.getByLabel("Close extension").click();
+
     await assert.rejects(tab.api("save_theme",{theme:{keyword:"red; display:none"}}),/#RRGGBB/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(state,"theme.json"),"utf8")).keyword,"#9e1155");
     await page.setViewportSize({width:390,height:844});
@@ -136,5 +155,5 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     assert.equal(persisted.kernels.length,3);
     assert.equal(persisted.entries.length,2);
     assert.equal(persisted.theme.font_size,17);
-  }finally{await restart.close();fs.rmSync(tmp,{recursive:true,force:true});}
+  }finally{await restart.close();if(oldXdg===undefined)delete process.env.XDG_DATA_HOME;else process.env.XDG_DATA_HOME=oldXdg;fs.rmSync(tmp,{recursive:true,force:true});}
 });

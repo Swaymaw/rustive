@@ -1,53 +1,51 @@
-# Workbench Lab v0.6
+# Workbench Lab v0.7
 
-A local, Rust-powered browser notebook for ordinary `.rs` files. Rust remains the source of truth; the browser adds Markdown, inline editing, dependency-aware execution, and Cargo kernels.
+A local, Rust-powered browser notebook for ordinary Rust source files. Workbench is a single installable Rust application; Python and Node are not runtime requirements.
 
-## Start
+## Install and use
+
+Install Rust 1.85+ and a native linker, then run this from the extracted project:
 
 ```sh
-cargo build --locked
-./target/debug/rnb lab examples/lab --port 8765
+cargo install --path . --locked
+workbench-lab lab ~/path/to/notebooks --port 8765
 ```
 
-Open **http://127.0.0.1:8765**. Expand **notebooks** and open **measurements.rs**. Use **⋯ → Register Cargo kernel** and select a discovered package or browse to another local manifest. The example has two packages in **kernels/low** and **kernels/high**. Use **Open Path** to pick another local folder or individual notebook; no absolute path needs to be pasted.
+Open **http://127.0.0.1:8765**. If `workbench-lab` isn't on your PATH, add Cargo's bin directory (usually `~/.cargo/bin`). This is a source-local install, not a registry release. Do not substitute `cargo install rnb`: that command installs an [unrelated crate](https://crates.io/crates/rnb). There is no background system service. `cargo install` installs for the current account; once on PATH it runs from any folder. No workspace files are modified by installation.
 
-No Python or Node is required to run Lab. Install `rustfmt` with `rustup component add rustfmt` to enable Rust formatting. `--port` changes the loopback port; `--state-dir` or `RNB_HOME` selects where registry and theme settings live. For explicit registration from a shell, keep using `--root PATH`, `--notebook FILE` and `--kernel Cargo.toml`. Lab runs trusted local code and is not a sandbox.
-
-## Notebook and editor controls
-
-| Action | Control |
+| Control | Behavior |
 |---|---|
-| Edit | Click Rust source or a Markdown cell. Use Tab to indent Rust; formatting and Markdown insertion tools appear in the editor. |
-| Advance | **Shift+Enter** saves a current draft and focuses the next cell without running it. |
-| Run | **Run** / **Ctrl+Enter** or **⌘+Enter** runs one Rust cell with valid cached prerequisites. |
-| Run everything | **Run all** runs every Rust cell once in document order and stops on the first runtime error. Markdown is not executed. |
-| Insert / reorder | Hover or focus a cell to show **＋ Rust** and **＋ Markdown** above and below it. The arrows move the cell in the saved file. A reorder can make the Rust invalid if a consumer moves before its producer. |
-| Undo | Native undo handles unsaved keystrokes. **↶ Undo** restores saved source for notebook edits, formatting, and cell insertions, moves, or deletions. External edits are never silently overwritten. |
-| Other files | Edit visible UTF-8 text even for extensions such as TOML, JSON, YAML and INI. Markdown gets highlighting and preview. Binary files aren't editable. Pass `--read-only-text` to turn off non-Rust editing. |
+| **Shift+Enter** | Save, run the current Rust cell, and advance after success. Failed Rust stays focused. Markdown saves/renders and advances without executing. |
+| **Ctrl/⌘+Enter** | Run the current Rust cell without advancing. |
+| **Run all / Undo** | Run Rust cells once in source order, or undo a saved source edit. Undo cannot reverse a running cell's side effects. |
+| **Open Path / Register Cargo kernel** | Choose files, folders or package manifests independently. |
+| **Copy path / Delete…** | Copy the absolute path. Delete asks for confirmation and uses the host OS Trash or Recycle Bin. Restore using the OS. Lab Trash is only for old entries or the existing compatibility API. If native Trash rejects an operation, Lab reports it and does not perform a permanent delete. |
+| **Settings** | Adjust the accent, focus, success/error and syntax colors, type, navigation indentation and cell spacing. Enable trusted extensions. |
 
-All changes preserve the `.rs` format. Rust cells use `// %% Title`; Markdown uses `// %% [md] Title` followed by a `/* rnb:markdown` comment. Lab losslessly escapes text that could terminate or nest that comment. The file still compiles with normal Rust tooling, using the chosen Cargo context if it has dependencies.
+The terminal uses the same notebook engine: `workbench-lab path/to/notebook.rs cells`, `workbench-lab path/to/notebook.rs run 2`, or `workbench-lab path/to/notebook.rs run-all`. The retired separate prefix-replay and explicit-function DAG implementations aren't included. Compatible earlier ZIPs remain available separately.
 
-## Performance baseline
+## Work with neighboring files
 
-The table below tracks server startup, cold compile/run, warm metadata view, warm selective run, warm Run All, edit-to-result, response size, and idle server RSS. Reproduce with `node bench/bench.cjs` after building; use `RNB_BINARY` to point to a release or alternate binary. See [benchmark.md](benchmark.md) for methodology and limits.
+Try `workbench-lab lab examples/neighbors`, then open **notebook.rs** and use **Run all**. It imports `support/summary.rs`, reads `measurements.txt` and writes `summary.txt` beside the notebook. The working directory for notebook code is the notebook's parent. Supported file-backed top-level modules stay linked to their original file; a Rust helper change makes cached outputs stale. Changes to runtime data are deliberate: rerun the loading cell.
 
-| Metric | 4,096 values | 100,000 values |
-|---|---:|---:|
-| Startup incl. first HTTP page (n=1) | 48.0 ms | 14.0 ms |
-| Cold Run All (n=1) | 19.68 s | 18.91 s |
-| Open saved notebook, median / p95 (n=20) | 16.4 / 89.0 ms | 8.5 / 61.1 ms |
-| Cached report, median / p95 (n=20) | 42.9 / 88.5 ms | 47.3 / 87.2 ms |
-| Warm Run All, median / p95 (n=8) | 79.5 / 151.1 ms | 374.8 / 594.2 ms |
-| Threshold edit + report, median (n=3) | 1.33 s | 1.36 s |
-| Cached report response, JSON body | 44.4 KiB | 3.3 KiB |
-| Idle server RSS after workload | 8.83 MiB | 7.25 MiB |
+For Rust-only use, the same source works directly with `rustc`. This version keeps Cargo as the route for modules outside the notebook directory or complex workspaces. Compile-time includes should use Cargo or an explicit, well-defined path; see [design.md](design.md).
 
-Measured on one Linux x86-64 cloud host with Rust 1.85.1, a debug build, offline crate sources and fresh worker build directories. Cold Run All includes worker compilation. These are local API measurements, not browser-rendering timings or macOS estimates.
+## Markdown and extensions
 
-## Documentation
+New Markdown is plain Rust line comments, so the source stays tidy:
 
-- [REQUIREMENTS.md](REQUIREMENTS.md): acceptance criteria.
-- [design-flow.md](design-flow.md): request and execution flow, plus repository map.
-- [design.md](design.md): persistence, execution, and safety decisions.
-- [plans.md](plans.md): prioritized improvements based on benchmarks and scripted usage.
-- [VERIFICATION.md](VERIFICATION.md): test commands and scope.
+```rust
+// %% [md] Notes
+// ## Results
+// Use **Run all** to reproduce.
+```
+
+A text line that would look like another delimiter uses `//|`. Older block-style Markdown is readable and migrates when edited. Rustfmt does not re-indent the stored prose.
+
+Try the offline extension with `workbench-lab lab examples/neighbors --extensions-dir examples/extensions`, then enable **Local outline** in Settings and use a cell's **⋯** menu. Copilot uses the same extension interface. It is disabled by default and uses the official, separately installed and authenticated GitHub Copilot CLI. You review the exact prompt and choose **Send reviewed prompt to GitHub**; results are suggestions, never automatic edits. Live authenticated Copilot was not tested. See [EXTENSIONS.md](EXTENSIONS.md).
+
+## Checks and contribution
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [VERIFICATION.md](VERIFICATION.md), [design-flow.md](design-flow.md), and [plans.md](plans.md). The runnable [benchmark harness](bench/bench.cjs) and [v0.6 baseline](benchmark.md) are retained for comparisons. Review [LICENSE-DECISION.md](LICENSE-DECISION.md) before publishing: no public license has been selected.
+
+The server binds to loopback. Run only trusted notebooks, Cargo kernels and extensions. This is not an execution sandbox.

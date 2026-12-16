@@ -1,4 +1,4 @@
-# Workbench Lab v0.6 benchmark report
+# Workbench Lab v0.6 benchmark baseline (retained for comparison)
 
 Measured December 16, 2026 on a Linux x86-64 cloud host (AMD EPYC 9V74, nine logical CPUs available to the harness), Rust 1.85.1 debug build, Node 24.24.0, loopback HTTP. The worker used offline cached crate sources but a fresh build directory for each workload. No dedicated CPU affinity, release optimization or filesystem-cache flush.
 
@@ -24,3 +24,5 @@ node bench/bench.cjs > bench/results.local.json
 - Warm report medians were 43–47 ms; warm Run All rose from 80 ms to 375 ms with more values. A 456 ms report outlier on the larger workload illustrates the spread behind the median.
 - The small notebook sent **more** JSON (44.4 KiB vs 3.3 KiB), because small cached values were embedded as previews while large ones were abbreviated. This is a UI payload policy, not lower storage use for the large workload.
 - Browser usage was checked with scripted Chromium tasks for path selection, moving, editing, undo and keyboard navigation at desktop and narrow widths. There was no human usability panel or measurement of browser paint time. See [plans.md](plans.md) for the next experiments.
+
+This is the measured v0.6 baseline, not a new claim about v0.7 performance.

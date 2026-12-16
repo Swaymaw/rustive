@@ -1,0 +1,5 @@
+# Security model and reporting
+
+Workbench is loopback-only, meant for a trusted interactive user. Notebooks, Cargo build scripts and trusted command extensions execute under the local account. This is not a multi-tenant execution sandbox. Do not bind Lab through a public proxy, register sensitive directories unnecessarily, or enable executable extensions you have not reviewed. Copilot prompts go to the provider only after a user reviews and sends them.
+
+For a suspected vulnerability, use the repository's private security reporting form once enabled. If it is unavailable, contact the maintainer privately before publishing details. Include the affected version and a synthetic reproduction. Do not include credentials, sensitive source or real notebook data.
