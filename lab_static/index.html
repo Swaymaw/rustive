@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="rnb-token" content="{{TOKEN}}">
+  <title>Workbench Lab</title>
+  <link rel="stylesheet" href="/lab.css">
+  <script src="/lab.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="identity" href="/" aria-label="Workbench Lab home"><span aria-hidden="true">w.</span> Workbench <b>Lab</b></a>
+    <div class="top-actions"><label for="kernel">Kernel</label><select id="kernel" aria-label="Kernel" disabled></select>
+      <details class="menu"><summary aria-label="Workspace actions">⋯</summary><div>
+        <button id="rescan">Rescan Cargo packages</button><button id="reload" disabled>Reload file</button><button id="restart" disabled>Restart notebook session</button>
+      </div></details>
+    </div>
+  </header>
+  <main class="layout">
+    <aside>
+      <div class="aside-head"><span>FILES</span><button id="root-reload" aria-label="Refresh file tree" title="Refresh file tree">↻</button></div>
+      <nav id="tree" aria-label="Workspace files"></nav>
+    </aside>
+    <section class="main" aria-label="Notebook workspace">
+      <div class="tabs" id="tabs" aria-label="Open files"></div>
+      <div id="view">
+        <div id="empty" class="empty"><span class="eyebrow">LOCAL RUST WORKSPACE</span><h1>Open a Rust file.</h1><p>Your files are on the left. Pick a Cargo kernel, then run any <code>// %%</code> cell without replaying the notebook.</p></div>
+        <header id="file" class="file" hidden><h1 id="title"></h1><p id="path"></p></header>
+        <p id="error" class="error" role="alert" hidden></p>
+        <details id="diagnostics" class="diagnostics" hidden><summary>Compiler diagnostics</summary><pre id="diagnostic-text"></pre></details>
+        <section id="cells" aria-label="Cells"></section>
+      </div>
+    </section>
+  </main>
+  <footer><span id="status" role="status" aria-live="polite">Opening workspace…</span><span id="kernel-indicator">Local session</span></footer>
+</body>
+</html>

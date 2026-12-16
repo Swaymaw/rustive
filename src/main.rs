@@ -207,8 +207,12 @@ fn cli() -> Result<ExitCode, String> {
     // runtime relative paths use the notebook's directory.
     let path = std::path::absolute(file).map_err(|e| e.to_string())?;
     let command = args.next();
-    if command.as_deref() == Some(std::ffi::OsStr::new("auto-engine")) && args.next().is_none() {
-        auto::engine(&path)?;
+    if command.as_deref() == Some(std::ffi::OsStr::new("auto-engine")) {
+        let recipe = args.next().map(PathBuf::from);
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        auto::engine(&path, recipe.as_deref())?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(graph) = session::read_graph(&path)? {

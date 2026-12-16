@@ -1,3 +1,4 @@
+mod kernel;
 mod plan;
 use crate::{failure, runner};
 use plan::Plan;
@@ -63,6 +64,8 @@ fn map_lines(text: &str, path: &Path, lines: &[(usize, usize, usize)]) -> String
 
 struct Session {
     path: PathBuf,
+    kernel: Option<kernel::Kernel>,
+    history: BTreeMap<usize, (String, Value)>,
     base: runner::Scratch,
     plan: Option<Plan>,
     built: bool,
@@ -73,13 +76,21 @@ struct Session {
 }
 
 impl Session {
-    fn new(path: &Path) -> Result<Self, String> {
+    fn new(path: &Path, recipe: Option<&Path>) -> Result<Self, String> {
         let base = runner::Scratch::new().map_err(|e| e.to_string())?;
         fs::create_dir(base.0.join("src"))
             .and_then(|_| fs::create_dir(base.0.join("cache")))
             .and_then(|_| fs::write(base.0.join("Cargo.toml"), MANIFEST))
             .map_err(|e| e.to_string())?;
+        let kernel = recipe
+            .map(|cfg| kernel::Kernel::load(cfg, &base.0))
+            .transpose()?;
+        if let Some(kernel) = &kernel {
+            kernel.initialize(&base.0)?;
+        }
         Ok(Self {
+            kernel,
+            history: BTreeMap::new(),
             path: path.to_owned(),
             base,
             plan: None,
@@ -156,53 +167,67 @@ impl Session {
         }
         let plan = self.plan.as_ref().unwrap();
         let root = &self.base.0;
-        let mut native = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
-        // Check the exact snapshot the graph used, but keep it private; never
-        // run the original main or write Cargo output beside the notebook.
-        let original = root.join("standalone.rs");
-        fs::write(&original, &plan.original).map_err(|e| e.to_string())?;
-        let mut main_remap = original.as_os_str().to_os_string();
-        main_remap.push("=");
-        main_remap.push(&self.path);
-        native
-            .args([
-                "--edition=2021",
-                "--crate-name",
-                "rnb_standalone",
-                "--emit=metadata",
-                "--remap-path-prefix",
-            ])
-            .arg(main_remap)
-            .arg(&original)
-            .arg("-o")
-            .arg(root.join("standalone.rmeta"));
-        let checked =
-            runner::capture(native, root, runner::COMPILER_LIMIT).map_err(|e| e.to_string())?;
-        self.diagnostics = checked.stderr.clone();
-        if !checked.success() {
-            return Err("The .rs file did not compile as standalone Rust.".into());
+        if let Some(kernel) = &self.kernel {
+            fs::write(root.join("src/original.rs"), &plan.original).map_err(|e| e.to_string())?;
+            let checked = kernel.compile(root, true, &self.path)?;
+            self.diagnostics = checked.stderr.clone();
+            if !checked.success() {
+                return Err("The .rs file did not compile in the selected Cargo kernel.".into());
+            }
+        } else {
+            let mut native =
+                Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
+            // Check the exact snapshot the graph used, but keep it private; never
+            // run the original main or write Cargo output beside the notebook.
+            let original = root.join("standalone.rs");
+            fs::write(&original, &plan.original).map_err(|e| e.to_string())?;
+            let mut main_remap = original.as_os_str().to_os_string();
+            main_remap.push("=");
+            main_remap.push(&self.path);
+            native
+                .args([
+                    "--edition=2021",
+                    "--crate-name",
+                    "rnb_standalone",
+                    "--emit=metadata",
+                    "--remap-path-prefix",
+                ])
+                .arg(main_remap)
+                .arg(&original)
+                .arg("-o")
+                .arg(root.join("standalone.rmeta"));
+            let checked =
+                runner::capture(native, root, runner::COMPILER_LIMIT).map_err(|e| e.to_string())?;
+            self.diagnostics = checked.stderr.clone();
+            if !checked.success() {
+                return Err("The .rs file did not compile as standalone Rust.".into());
+            }
         }
-        let (generated, mapping) = plan.generate();
+        let (generated, mapping) = plan.generate(self.kernel.is_some());
         self.mapping = mapping;
         fs::write(root.join("src/main.rs"), generated).map_err(|e| e.to_string())?;
-        let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-        let mut remap = OsString::from("src/main.rs=");
-        remap.push("generated-cell-wrapper.rs");
-        cargo
-            .current_dir(root)
-            .env("CARGO_TARGET_DIR", root.join("target"))
-            .args([
-                "rustc",
-                "--offline",
-                "--quiet",
-                "--color",
-                "never",
-                "--",
-                "--remap-path-prefix",
-            ])
-            .arg(remap);
-        let built =
-            runner::capture(cargo, root, runner::COMPILER_LIMIT).map_err(|e| e.to_string())?;
+        let built = if let Some(kernel) = &self.kernel {
+            kernel.compile(root, false, &self.path)?
+        } else {
+            let mut cargo =
+                Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+            let mut remap = OsString::from("src/main.rs=");
+            remap.push("generated-cell-wrapper.rs");
+            cargo
+                .current_dir(root)
+                .env("CARGO_TARGET_DIR", root.join("target"))
+                .args([
+                    "rustc",
+                    "--offline",
+                    "--quiet",
+                    "--color",
+                    "never",
+                    "--",
+                    "--remap-path-prefix",
+                ])
+                .arg(remap);
+            runner::capture(cargo, root, runner::COMPILER_LIMIT).map_err(|e| e.to_string())?
+        };
         self.diagnostics
             .push_str(&map_lines(&built.stderr, &self.path, &self.mapping));
         if !built.success() {
@@ -225,12 +250,17 @@ impl Session {
                 activity.push(json!({"cell":i+1,"status":"reused"}));
                 continue;
             }
-            let mut program = Command::new(
-                self.base
-                    .0
-                    .join("target/debug")
-                    .join(format!("rnb-auto-worker{}", std::env::consts::EXE_SUFFIX)),
-            );
+            let executable = self
+                .kernel
+                .as_ref()
+                .map(kernel::Kernel::binary)
+                .unwrap_or_else(|| {
+                    self.base
+                        .0
+                        .join("target/debug")
+                        .join(format!("rnb-auto-worker{}", std::env::consts::EXE_SUFFIX))
+                });
+            let mut program = Command::new(executable);
             let seconds = std::env::var("RNB_CELL_TIMEOUT_SECS")
                 .ok()
                 .and_then(|x| x.parse::<u64>().ok())
@@ -259,8 +289,38 @@ impl Session {
                 break;
             }
             self.cache.insert(i);
+            let cell = &self.plan.as_ref().unwrap().cells[i];
+            self.history.insert(
+                i,
+                (
+                    cell.label.clone(),
+                    json!({"output":self.logs.get(&i),"values":self.preview(i,cell)}),
+                ),
+            );
         }
         Ok(json!(activity))
+    }
+
+    fn preview(&self, i: usize, c: &plan::Cell) -> Value {
+        if !c.exports.is_empty() {
+            fs::metadata(self.cache_file(i))
+                .ok()
+                .map(|m| {
+                    if m.len() <= 16384 {
+                        let values = fs::read(self.cache_file(i))
+                            .ok()
+                            .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok());
+                        values
+                            .map(|vs| json!(c.exports.iter().zip(vs).collect::<BTreeMap<_, _>>()))
+                            .unwrap_or(Value::Null)
+                    } else {
+                        json!({"preview":"Value exceeds 16 KiB; cached in full."})
+                    }
+                })
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        }
     }
 
     fn state(&self) -> Value {
@@ -271,30 +331,12 @@ impl Session {
             .enumerate()
             .map(|(i, c)| {
                 let cached = self.cache.contains(&i);
-                let preview = if cached && !c.exports.is_empty() {
-                    fs::metadata(self.cache_file(i))
-                        .ok()
-                        .map(|m| {
-                            if m.len() <= 16384 {
-                                let values = fs::read(self.cache_file(i))
-                                    .ok()
-                                    .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok());
-                                values
-                                    .map(|vs| {
-                                        json!(c.exports.iter().zip(vs).collect::<BTreeMap<_, _>>())
-                                    })
-                                    .unwrap_or(Value::Null)
-                            } else {
-                                json!({"preview":"Value exceeds 16 KiB; cached in full."})
-                            }
-                        })
-                        .unwrap_or(Value::Null)
-                } else {
-                    Value::Null
-                };
+                let preview = if cached { self.preview(i,c) } else { Value::Null };
+                let last = self.history.get(&i).filter(|(label,_)| label == &c.label).map(|(_,value)|value);
                 json!({"number":i+1,"label":c.label,"line":c.line,"code":c.code,
                 "deps":c.inputs.keys().map(|i|i+1).collect::<Vec<_>>(),"exports":c.exports,
-                "cached":cached,"values":preview,"output":self.logs.get(&i)})
+                "cached":cached,"values":preview,"output":self.logs.get(&i),
+                "last":last,"stale":!cached && last.is_some(),"edit_from":c.edit_from,"edit_to":c.edit_to})
             })
             .collect();
         json!({"cells":cells,"diagnostics":self.diagnostics})
@@ -334,6 +376,7 @@ impl Session {
                 Ok(Value::Null)
             }
             Some("reset") => {
+                self.history.clear();
                 self.invalidate((0..self.plan.as_ref().unwrap().cells.len()).collect());
                 Ok(Value::Null)
             }
@@ -342,8 +385,16 @@ impl Session {
     }
 }
 
-pub fn engine(path: &Path) -> Result<(), String> {
-    let mut session = Session::new(path)?;
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(kernel) = &self.kernel {
+            kernel.clean_outputs();
+        }
+    }
+}
+
+pub fn engine(path: &Path, recipe: Option<&Path>) -> Result<(), String> {
+    let mut session = Session::new(path, recipe)?;
     let mut output = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;

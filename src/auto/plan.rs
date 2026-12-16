@@ -8,6 +8,8 @@ pub struct Cell {
     pub label: String,
     pub line: usize,
     pub code: String,
+    pub edit_from: usize,
+    pub edit_to: usize,
     pub inputs: BTreeMap<usize, BTreeSet<String>>,
     pub exports: BTreeSet<String>,
 }
@@ -311,7 +313,14 @@ impl Plan {
                     }
                 }
             }
+            let start_body = if code.trim_start().starts_with("// %%") {
+                slot.start + code.find('\n').map_or(code.len(), |pos| pos + 1)
+            } else {
+                slot.start
+            };
             cells.push(Cell {
+                edit_from: source[..start_body].encode_utf16().count(),
+                edit_to: source[..slot.end].encode_utf16().count(),
                 label: if slot.label.is_empty() {
                     format!("Cell {}", i + 1)
                 } else {
@@ -347,11 +356,20 @@ impl Plan {
         order
     }
 
-    pub fn generate(&self) -> (String, Vec<(usize, usize, usize)>) {
+    pub fn generate(&self, kernel: bool) -> (String, Vec<(usize, usize, usize)>) {
         use std::fmt::Write;
         let mut out = self.shared.clone();
         let mut mapping = Vec::new();
-        out.push_str(include_str!("worker_header.inc"));
+        let helper = include_str!("worker_header.inc");
+        if kernel {
+            out.push_str(
+                &helper
+                    .replace("::serde::", "::__rnb_transport::serde::")
+                    .replace("::serde_json::", "::__rnb_transport::serde_json::"),
+            );
+        } else {
+            out.push_str(helper);
+        }
         for (i, cell) in self.cells.iter().enumerate() {
             writeln!(out, "    let __rnb_v3_cell_{i} = |__rnb_v3_root: &std::path::Path| -> Result<_,__RnbV3Error> {{").unwrap();
             for (&j, used) in &cell.inputs {

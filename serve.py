@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import stat
 import subprocess
+import signal
 import tempfile
 import os
 import threading
@@ -163,6 +164,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"ok": False, "error": str(exc)})
 
 def main():
+    # Explicit handlers also work when launched by a background shell job.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("notebook", type=Path)
     parser.add_argument("--port", type=int, default=8765)

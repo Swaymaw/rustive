@@ -1,32 +1,33 @@
-# v0.3 design
+# v0.4 design
 
-## User-facing decisions
+## The workspace and the notebook
 
-- **One artifact.** The saved `.rs` file is the notebook. `// %%` is an ordinary comment and the only delimiter. There is no generated code in the user's file, no companion notebook format, and no requirement to write functions for individual cells.
-- **Select a cell, not a prefix.** The outline lists direct dependencies and the run status shows which cells actually ran or were reused. Edits are explicit: Save writes to disk; Run executes the saved source. Reload is safe for users who prefer editing in their own editor.
-- **Separate output from code.** Stdout is rendered with a small text-only Markdown subset. Stderr and compiler diagnostics have their own panels, and the values used by later cells get an inspectable JSON preview. Text printed by Rust never becomes raw HTML; no Markdown link, image, or arbitrary HTML execution is supported.
-- **Local execution.** The service binds to 127.0.0.1 and one selected file, with origin, host and per-session request checks. Python's standard library serves the UI and forwards commands to a long-lived Rust controller. The UI needs no CDN, third-party JavaScript, Python web packages or account. This is deliberately not a hosted runner and does not sandbox code. Do not expose it through a public proxy.
+Lab is a separate entry point from the v0.3 single-file browser. One launch selects a workspace directory. The file tree loads folders on demand; text files and manifests open as previews, while Rust files get notebook tabs. Lab never launches a kernel just by expanding a folder. An ordinary program remains one `.rs` source file: `// %%` partitions statements inside `main`; no generated wrapper is written back into the source.
 
-## Parsing and type inference
+There are only two recurring controls: **Kernel** next to the workspace header, and **Run** on each cell. Clicking a cell's code opens a textarea in place. **Save** writes that cell's exact span back to its source file, with a whole-file revision check; **Ctrl/⌘+Enter** saves and runs. Parse failures have a whole-source repair view so that a typo that breaks the cell layout isn't a dead end. The file tree and editor use neutral tones. Rich stdout is text-only Markdown; diagnostics and stderr are separate. Cached values are retained behind a disclosure rather than taking up the default workspace.
 
-1. Parse the actual Rust file. Recognize standalone delimiter comments only in the gaps between complete, direct statements in one top-level `fn main()`. The parser ignores lookalikes in raw strings, nested block comments, macros and expressions. Statements before the first delimiter are the preamble.
-2. Record the top-level `let` bindings, including destructuring. Resolve reads to the last earlier cell that introduced the name, respecting common Rust scopes and shadowing. Only a binding read by a later cell becomes a cached export of its producing cell. Macro token scanning is conservative; it handles format-string captures but is not a full Rust macro expander.
-3. On a run, check that the exact saved snapshot type-checks as a standalone Rust file. Then generate one typed closure per cell in a private worker. Each closure contains the original statements, loads only the prior bindings it uses, and returns a tuple of its exported bindings. A generic cache-read function uses the producer closure's Rust return type as a type witness. That ties the consumer to the actual inferred type without invoking the producer or guessing types in the parser.
-4. For a requested cell, run missing ancestors in source order and then run the requested cell. Already cached ancestors aren't executed. A successful worker returns values as JSON. State lives in a private temporary directory and is scoped to the server session. No native Rust objects are retained between worker processes.
+## Registry and kernel generation
 
-A full notebook can be valid Rust while an extracted cell cannot be cached. In particular, cross-cell borrowed values, ownership that depends on shared live objects, and mutation of earlier bindings are not replayed as global state. Use an owned value or introduce a new binding instead. The tool reports the distinction between an original-code compiler error and a generated-wrapper/cache-boundary error. Code that depends on source-location macros, custom macro expansion, or unusual lexical effects can require refactoring. Put module-level helpers and imports outside main; relative modules/includes and external notebook Cargo crates aren't part of the single-file mode. Use direct `rustc` or normal Cargo for programs outside this subset.
+A **kernel** is a reproducible local build recipe, not a permanently running Rust process.
 
-## Invalidation and tradeoffs
+| Component | Responsibility |
+|---|---|
+| Workspace | Bounds navigation and editing to the chosen directory, hides internal directories, and refuses symlink traversal. |
+| Registry | Discovers package manifests. IDs are stable hashes of manifest-relative paths, so equal package names in different directories do not collide. Virtual workspaces supply members but are not compilable kernels. Standalone Rust is always registered. |
+| Recipe | Gets package edition, direct normal dependencies and workspace-inherited configuration from Cargo metadata. Projects their names, features, aliases, defaults and target clauses into a scratch package. Exposes the selected package's library under its crate name. An existing workspace lockfile is copied as a seed, never written back. |
+| Generation | Tied to manifest/dependency shape, selected lockfile, toolchain override and local Cargo-source stamps. A changed generation gets a fresh runtime/cache. Local dependency builds share a scratch target directory per kernel; notebook binaries are uniquely named, so two notebooks cannot replace each other's worker. |
+| Notebook session | Keyed by file and kernel. First type-checks the complete saved Rust source with the chosen kernel. Then compiles the generated cell wrappers under that same recipe. The existing dependency planner only executes uncached prerequisites and the selected cell. |
 
-Changing a cell's code, inferred inputs or exports clears its cached value and downstream values, not unrelated ancestors. Changing shared code or the number of cells clears the cache conservatively. Explicitly running a cell recomputes it and marks its descendants stale. Files read by Rust are not watched; invalidate the loader to pick up changes. Runtime side effects aren't rolled back. Failed runs do not create cache entries.
+The scratch project declares a small internal transport crate instead of adding a second user-visible serde alias. The worker retains owned, JSON-compatible exports in a temporary cache, using the producer's inferred Rust return type at the input boundary. The common dependencies compile once per target cache where Cargo can reuse them. Changing a Rust cell recompiles its worker but does not itself replay cached computations.
 
-Snapshotting avoids the original I/O and compute, but a consumer still decodes its cached inputs. Results are capped at 64 MiB per cell, with a smaller display preview. The default cell timeout is 120 seconds; set `RNB_CELL_TIMEOUT_SECS` to change it. Terminal shutdown clears the session. The first run after a source edit recompiles the worker; unsupported code in an unrelated cell can prevent compilation even though that cell is not executed. A resident typed worker with shared-memory blobs would be a better fit for much larger datasets, but would make edits and cache compatibility substantially more complicated.
+## What the asterisk means
 
-## Verification targets
+A result without an asterisk completed successfully against the active source/dependencies/kernel generation known to Lab. A draft marks the edited cell and its dependent results with `*`. After save, stale results remain readable but are **never inputs** to another cell. A successful rerun replaces the display and clears its marker; a compile or runtime failure does not. Switching kernels can show the previous output as a stale preview until the new kernel runs. The old cache stays scoped to its own selected kernel.
 
-- Same file compiles without notebook tooling.
-- Markers inside literals, comments, nested scopes and multiline expressions do not split cells.
-- Compiler-inferred tuples and vectors survive the boundary; lexical shadowing is respected.
-- An edited report can run after the original input file has been removed; an unrelated cell is not run.
-- Browser runs show clean rich output, values, diagnostic failures, explicit saving and cache state.
-- Foreign origin/host/token requests do not start execution; the editor does not overwrite a source revision it didn't load.
+Asterisk status is checked on interactions, not by continuously watching all project files. Lab records Rust and Cargo sources of discovered local packages; external data is intentionally outside the DAG. Rerun its loading cell explicitly. That single action replaces a permanent Invalidate control.
+
+## Boundaries
+
+The HTTP listener binds to loopback and requires the same host, origin and a session token for actions. It is not a sandbox. Rust programs and trusted Cargo build scripts run as the local account. Kernels build offline on demand; no builds are sent to a remote service. For unsupported Cargo behavior and constraints see [different.md](different.md).
+
+Background reference: [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html), [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html), and [Cargo dependency options](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html).
