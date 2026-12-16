@@ -2,6 +2,8 @@
 
 A local, Rust-powered browser notebook for ordinary Rust source files. Workbench is a single installable Rust application; Python and Node are not runtime requirements.
 
+![Workbench Lab notebook showing Rust cells and executed output](docs/assets/workbench-lab-cells.png)
+
 ## Install and use
 
 Install Rust 1.85+ and a native linker, then run this from the extracted project:
@@ -13,17 +15,17 @@ workbench-lab lab ~/path/to/notebooks --port 8765
 
 Open **http://127.0.0.1:8765**. If `workbench-lab` isn't on your PATH, add Cargo's bin directory (usually `~/.cargo/bin`). This is a source-local install, not a registry release. Do not substitute `cargo install rnb`: that command installs an [unrelated crate](https://crates.io/crates/rnb). There is no background system service. `cargo install` installs for the current account; once on PATH it runs from any folder. No workspace files are modified by installation.
 
-| Control | Behavior |
-|---|---|
-| **Shift+Enter / Shift-click Run** | Shift+Enter saves, runs and advances; it appends a cell at the end. Shift-click Run always inserts a fresh cell below after success. A failure stays on the current cell. Markdown saves/renders and advances without executing. |
-| **Ctrl/⌘+Enter** | Run the current Rust cell without advancing. |
-| **Run all** | Run Rust cells in source order, stopping at the first failure. The error appears below the cell that produced it. |
-| **Run prerequisites and cell** | In the cell’s **⋯** menu. Run missing or stale dependencies and then the selected cell. Current prerequisite outputs are reused. |
-| **Undo / redo a cell** | Use Ctrl/⌘+Z and Ctrl/⌘+Shift+Z in the editor (Ctrl+Y also redoes), or the cell’s **⋯** menu. Unsaved edits are handled first. Saved history follows the cell across save, run, reorder, and reopening in the same Lab session. Saving a new edit clears redo only for that cell. Notebook toolbar Undo is separate. Neither history reverses execution side effects. |
-| **New file** | Ctrl/⌘+N opens the name prompt if the browser delivers the shortcut. If it opens a browser window instead, use Ctrl/⌘+Alt+N or **＋** next to Files. |
-| **Open Path / Register Cargo kernel** | Choose files, folders or package manifests independently. |
-| **Copy path / Delete…** | Copy the absolute path. Delete asks for confirmation and uses the host OS Trash or Recycle Bin. Restore using the OS. Lab Trash is only for old entries or the existing compatibility API. If native Trash rejects an operation, Lab reports it and does not perform a permanent delete. |
-| **Settings** | Adjust the accent, focus, success/error and syntax colors, type, navigation indentation and cell spacing. Enable trusted extensions. |
+| Control                               | Behavior                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Shift+Enter / Shift-click Run**     | Shift+Enter saves, runs and advances; it appends a cell at the end. Shift-click Run always inserts a fresh cell below after success. A failure stays on the current cell. Markdown saves/renders and advances without executing.                                                                                                                                      |
+| **Ctrl/⌘+Enter**                      | Run the current Rust cell without advancing.                                                                                                                                                                                                                                                                                                                          |
+| **Run all**                           | Run Rust cells in source order, stopping at the first failure. The error appears below the cell that produced it.                                                                                                                                                                                                                                                     |
+| **Run prerequisites and cell**        | In the cell’s **⋯** menu. Run missing or stale dependencies and then the selected cell. Current prerequisite outputs are reused.                                                                                                                                                                                                                                      |
+| **Undo / redo a cell**                | Use Ctrl/⌘+Z and Ctrl/⌘+Shift+Z in the editor (Ctrl+Y also redoes), or the cell’s **⋯** menu. Unsaved edits are handled first. Saved history follows the cell across save, run, reorder, and reopening in the same Lab session. Saving a new edit clears redo only for that cell. Notebook toolbar Undo is separate. Neither history reverses execution side effects. |
+| **New file**                          | Ctrl/⌘+N opens the name prompt if the browser delivers the shortcut. If it opens a browser window instead, use Ctrl/⌘+Alt+N or **＋** next to Files.                                                                                                                                                                                                                  |
+| **Open Path / Register Cargo kernel** | Choose files, folders or package manifests independently.                                                                                                                                                                                                                                                                                                             |
+| **Copy path / Delete…**               | Copy the absolute path. Delete asks for confirmation and uses the host OS Trash or Recycle Bin. Restore using the OS. Lab Trash is only for old entries or the existing compatibility API. If native Trash rejects an operation, Lab reports it and does not perform a permanent delete.                                                                              |
+| **Settings**                          | Adjust the accent, focus, success/error and syntax colors, type, navigation indentation and cell spacing. Enable trusted extensions.                                                                                                                                                                                                                                  |
 
 The terminal uses the same notebook engine: `workbench-lab path/to/notebook.rs cells`, `workbench-lab path/to/notebook.rs run 2`, or `workbench-lab path/to/notebook.rs run-all`. The retired separate prefix-replay and explicit-function DAG implementations aren't included. Compatible earlier ZIPs remain available separately.
 
@@ -45,18 +47,18 @@ A successful edit creates a new shared revision. Rerun the cells that create val
 
 These commands act on the current line or selected lines, as in [VS Code](https://code.visualstudio.com/docs/reference/default-keybindings). The browser can reserve some keys; use the editor’s buttons or cell menu when a shortcut does not reach Lab.
 
-| Shortcut | Action |
-|---|---|
-| `Ctrl/⌘+Z`, `Ctrl/⌘+Shift+Z` (or `Ctrl+Y`) | Undo / redo in this cell |
-| `Ctrl/⌘+S` | Save the current edit |
-| `Ctrl/⌘+/` | Toggle `//` comments in Rust |
-| `Tab` / `Shift+Tab`; `Ctrl/⌘+]` / `Ctrl/⌘+[` | Indent or outdent Rust |
-| `Ctrl+M` (`Ctrl+Shift+M` also works) | Switch Tab between indenting and moving focus |
-| `Alt/Option+Shift+↑/↓` | Duplicate selected lines above or below |
-| `Ctrl/⌘+Shift+K` | Delete the selected lines |
-| `Alt/Option+Shift+F` or `Ctrl+Shift+I` | Preview rustfmt on the current Rust edit |
-| `Escape` | Cancel the current edit |
-| `Shift+Enter`, `Ctrl/⌘+Enter` | Run and advance, or run in place |
+| Shortcut                                     | Action                                        |
+| -------------------------------------------- | --------------------------------------------- |
+| `Ctrl/⌘+Z`, `Ctrl/⌘+Shift+Z` (or `Ctrl+Y`)   | Undo / redo in this cell                      |
+| `Ctrl/⌘+S`                                   | Save the current edit                         |
+| `Ctrl/⌘+/`                                   | Toggle `//` comments in Rust                  |
+| `Tab` / `Shift+Tab`; `Ctrl/⌘+]` / `Ctrl/⌘+[` | Indent or outdent Rust                        |
+| `Ctrl+M` (`Ctrl+Shift+M` also works)         | Switch Tab between indenting and moving focus |
+| `Alt/Option+Shift+↑/↓`                       | Duplicate selected lines above or below       |
+| `Ctrl/⌘+Shift+K`                             | Delete the selected lines                     |
+| `Alt/Option+Shift+F` or `Ctrl+Shift+I`       | Preview rustfmt on the current Rust edit      |
+| `Escape`                                     | Cancel the current edit                       |
+| `Shift+Enter`, `Ctrl/⌘+Enter`                | Run and advance, or run in place              |
 
 ## Work with neighboring files
 
