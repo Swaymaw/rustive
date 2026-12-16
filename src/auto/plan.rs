@@ -9,6 +9,7 @@ pub struct Cell {
     pub line: usize,
     pub code: String,
     pub markdown: Option<String>,
+    pub parse_error: Option<String>,
     pub edit_from: usize,
     pub edit_to: usize,
     pub inputs: BTreeMap<usize, BTreeSet<String>>,
@@ -239,7 +240,7 @@ impl<'ast> Visit<'ast> for Uses {
 impl Plan {
     pub fn parse(source: String) -> Result<Self, String> {
         let layout = Notebook::parse(source.clone())?;
-        let file = syn::parse_file(&source).map_err(|e| e.to_string())?;
+        let file = syn::parse_file(&layout.skeleton(&source)).map_err(|e| e.to_string())?;
         let main = file
             .items
             .iter()
@@ -272,30 +273,51 @@ impl Plan {
         let mut upstream = BTreeMap::new();
         for (i, slot) in layout.cells.iter().enumerate() {
             let code = &source[slot.start..slot.end];
-            let statements = main
-                .block
-                .stmts
-                .iter()
-                .filter(|stmt| {
-                    let at = stmt.span().byte_range().start + skip;
-                    at >= slot.start && at < slot.end
-                })
-                .cloned()
-                .collect::<Vec<_>>();
             let md_label = crate::notebook_edit::markdown_label(&slot.label);
+            let mut parse_error = None;
             let markdown = if md_label.is_some() {
-                if !statements.is_empty() {
-                    return Err(format!(
-                        "Markdown cell {} cannot contain Rust statements",
-                        i + 1
-                    ));
+                match crate::notebook_edit::markdown(code) {
+                    Ok(rendered) => Some(rendered),
+                    Err(error) => {
+                        parse_error =
+                            Some(format!("Cell {} at line {}: {error}", i + 1, slot.line));
+                        Some(String::new())
+                    }
                 }
-                Some(crate::notebook_edit::markdown(code)?)
             } else {
                 None
             };
+            let statements = if md_label.is_some() {
+                Vec::new()
+            } else {
+                match syn::parse_str::<syn::Block>(&format!("{{\n{code}\n}}")) {
+                    Ok(block) => block.stmts,
+                    Err(error) => {
+                        let first_code = code
+                            .lines()
+                            .position(|text| {
+                                let trimmed = text.trim();
+                                !trimmed.is_empty() && !trimmed.starts_with("//")
+                            })
+                            .unwrap_or_default();
+                        let line = slot.line
+                            + error
+                                .span()
+                                .start()
+                                .line
+                                .saturating_sub(2)
+                                .max(first_code)
+                                .min(code.lines().count().saturating_sub(1));
+                        parse_error = Some(format!(
+                            "Rust syntax in cell {} at line {line}: {error}",
+                            i + 1
+                        ));
+                        Vec::new()
+                    }
+                }
+            };
             if statements.iter().any(|stmt| matches!(stmt, Stmt::Item(_))) {
-                return Err(format!(
+                parse_error = Some(format!(
                     "Cell {}: move helper items and imports outside main",
                     i + 1
                 ));
@@ -303,10 +325,10 @@ impl Plan {
             let mut visitor = Uses::default();
             visitor.statements(&statements, BTreeSet::new());
             if let Some(name) = visitor.unsupported {
-                return Err(format!("Cell {}: {name}! depends on the original source location; use a shared helper or an explicit path", i+1));
+                parse_error = Some(format!("Cell {}: {name}! depends on the original source location; use a shared helper or an explicit path", i+1));
             }
             if visitor.early_return {
-                return Err(format!(
+                parse_error = Some(format!(
                     "Cell {}: an early return from main cannot be split into independent cells",
                     i + 1
                 ));
@@ -326,6 +348,13 @@ impl Plan {
                     }
                 }
             }
+            if parse_error.is_some() && statements.is_empty() && md_label.is_none() {
+                // Invalid initializers may still give the dependency graph a
+                // usable binding name, e.g. `let x = ;` or `let x = (`.
+                for name in recover_bindings(code) {
+                    upstream.insert(name, i);
+                }
+            }
             let start_body = if code.trim_start().starts_with("// %%") {
                 slot.start + code.find('\n').map_or(code.len(), |pos| pos + 1)
             } else {
@@ -335,6 +364,7 @@ impl Plan {
                 edit_from: source[..start_body].encode_utf16().count(),
                 edit_to: source[..slot.end].encode_utf16().count(),
                 markdown,
+                parse_error,
                 label: if let Some(label) = md_label {
                     if label.is_empty() {
                         "Markdown".to_owned()
@@ -376,7 +406,11 @@ impl Plan {
         order
     }
 
-    pub fn generate(&self, kernel: bool) -> (String, Vec<(usize, usize, usize)>) {
+    pub fn generate(
+        &self,
+        kernel: bool,
+        schemas: &BTreeMap<usize, BTreeSet<String>>,
+    ) -> (String, Vec<GeneratedCell>) {
         use std::fmt::Write;
         let mut out = self.shared.clone();
         let mut mapping = Vec::new();
@@ -390,11 +424,23 @@ impl Plan {
         } else {
             out.push_str(helper);
         }
-        for (i, cell) in self.cells.iter().enumerate() {
+        for (&i, fields) in schemas {
+            let cell = &self.cells[i];
+            let start = out.bytes().filter(|&b| b == b'\n').count() + 1;
             writeln!(out, "    let __rnb_v3_cell_{i} = |__rnb_v3_root: &std::path::Path| -> Result<_,__RnbV3Error> {{").unwrap();
             for (&j, used) in &cell.inputs {
-                let pat = self.cells[j]
-                    .exports
+                let import = out.bytes().filter(|&b| b == b'\n').count() + 1;
+                // The transport type at this generated line comes from the
+                // producer. Prefer its cell for serialization diagnostics.
+                mapping.push(GeneratedCell {
+                    cell: j,
+                    start: import,
+                    body: import,
+                    end: import + 1,
+                    original: self.cells[j].line,
+                    body_lines: 0,
+                });
+                let pat = schemas[&j]
                     .iter()
                     .map(|name| {
                         if used.contains(name) {
@@ -413,26 +459,76 @@ impl Plan {
             }
             // A standalone block expression can be a statement without a
             // semicolon. Add one at the wrapper boundary to discard its value.
-            let start = out.bytes().filter(|&b| b == b'\n').count() + 1;
-            mapping.push((start, start + cell.code.lines().count(), cell.line));
+            let body = out.bytes().filter(|&b| b == b'\n').count() + 1;
             out.push_str(&cell.code);
             out.push_str("\n        ;\n");
-            let fields = cell
-                .exports
-                .iter()
-                .map(|n| format!("{n},"))
-                .collect::<String>();
+            let fields = fields.iter().map(|n| format!("{n},")).collect::<String>();
             writeln!(out, "        Ok(({fields}))\n    }};").unwrap();
+            let end = out.bytes().filter(|&b| b == b'\n').count() + 1;
+            mapping.push(GeneratedCell {
+                cell: i,
+                start,
+                body,
+                end,
+                original: cell.line,
+                body_lines: cell.code.lines().count(),
+            });
         }
         out.push_str("    match __rnb_v3_index {\n");
-        for i in 0..self.cells.len() {
+        for &i in schemas.keys() {
+            let at = out.bytes().filter(|&b| b == b'\n').count() + 1;
             writeln!(
                 out,
                 "        {i} => __rnb_v3_save(&__rnb_v3_root,{i},&__rnb_v3_cell_{i}),"
             )
             .unwrap();
+            mapping.push(GeneratedCell {
+                cell: i,
+                start: at,
+                body: at,
+                end: at + 1,
+                original: self.cells[i].line,
+                body_lines: 0,
+            });
         }
         out.push_str("        _ => Err(\"invalid cell index\".into()),\n    }\n}\n");
         (out, mapping)
     }
+}
+
+pub struct GeneratedCell {
+    pub cell: usize,
+    pub start: usize,
+    body: usize,
+    pub end: usize,
+    original: usize,
+    body_lines: usize,
+}
+
+impl GeneratedCell {
+    pub fn contains_body_line(&self, line: usize) -> bool {
+        self.body <= line && line < self.body + self.body_lines
+    }
+
+    pub fn original_line(&self, line: usize) -> usize {
+        self.original
+            + line
+                .saturating_sub(self.body)
+                .min(self.body_lines.saturating_sub(1))
+    }
+}
+
+fn recover_bindings(code: &str) -> BTreeSet<String> {
+    code.lines()
+        .filter_map(|line| {
+            let line = line.trim_start().strip_prefix("let ")?;
+            let (lhs, _) = line.split_once('=')?;
+            syn::parse_str::<Stmt>(&format!("let {lhs};")).ok()
+        })
+        .filter_map(|stmt| match stmt {
+            Stmt::Local(local) => Some(names(&local.pat)),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }

@@ -16,7 +16,7 @@ edition = "2021"
 
 [dependencies]
 serde = "1"
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 "#;
 
 pub struct Kernel {
@@ -84,10 +84,6 @@ autobins = false
 name = "{bin}"
 path = "src/main.rs"
 
-[[bin]]
-name = "{bin}-source"
-path = "src/original.rs"
-
 {sections}"#,
             bin = self.binary,
             edition = self.edition,
@@ -101,28 +97,11 @@ path = "src/original.rs"
         Ok(())
     }
 
-    pub fn compile(
-        &self,
-        root: &Path,
-        source_only: bool,
-        notebook: &Path,
-    ) -> Result<runner::Stage, String> {
-        let (bin, file, displayed) = if source_only {
-            (
-                format!("{}-source", self.binary),
-                "original.rs",
-                notebook.as_os_str(),
-            )
-        } else {
-            (
-                self.binary.clone(),
-                "main.rs",
-                std::ffi::OsStr::new("generated-cell-wrapper.rs"),
-            )
-        };
-        let mut relative = OsString::from(format!("src/{file}="));
+    pub fn compile(&self, root: &Path) -> Result<runner::Stage, String> {
+        let displayed = "generated-cell-wrapper.rs";
+        let mut relative = OsString::from("src/main.rs=");
         relative.push(displayed);
-        let mut absolute = root.join("src").join(file).into_os_string();
+        let mut absolute = root.join("src/main.rs").into_os_string();
         absolute.push("=");
         absolute.push(displayed);
         let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
@@ -135,16 +114,14 @@ path = "src/original.rs"
                 "--quiet",
                 "--color",
                 "never",
+                "--message-format=json",
                 "--manifest-path",
             ])
             .arg(root.join("Cargo.toml"))
-            .args(["--bin", &bin, "--", "--remap-path-prefix"])
+            .args(["--bin", &self.binary, "--", "--remap-path-prefix"])
             .arg(relative)
             .arg("--remap-path-prefix")
             .arg(absolute);
-        if source_only {
-            cargo.arg("--emit=metadata");
-        }
         runner::capture(cargo, root, Duration::from_secs(180))
             .map_err(|e| format!("Starting Cargo kernel: {e}"))
     }
@@ -158,15 +135,6 @@ path = "src/original.rs"
     pub fn clean_outputs(&self) {
         // Keep shared compilation artifacts for the registry, but don't leave
         // runnable per-document binaries after the notebook session closes.
-        for path in [
-            self.binary(),
-            self.target.join("debug").join(format!(
-                "{}-source{}",
-                self.binary,
-                std::env::consts::EXE_SUFFIX
-            )),
-        ] {
-            let _ = fs::remove_file(path);
-        }
+        let _ = fs::remove_file(self.binary());
     }
 }

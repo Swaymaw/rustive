@@ -47,6 +47,7 @@ struct Approval {
     id: String,
     question: String,
     input: String,
+    prompt: String,
     time: Instant,
 }
 
@@ -205,6 +206,25 @@ impl Extensions {
                     .into(),
             );
         }
+        let prompt = if ext.external {
+            Self::copilot_prompt(question, input)
+        } else {
+            Self::prompt(question, input)
+        };
+        // Keep the encoded single argument below Windows' process command-line
+        // limit even when a small source expands substantially during escaping.
+        if ext.external && prompt.encode_utf16().count() > 24_000 {
+            return Err(
+                "The encoded Copilot prompt is too long. Shorten the excerpt or question.".into(),
+            );
+        }
+        let display = if ext.external
+            || matches!(&ext.handler, Resolved::Command { args, .. } if args.iter().any(|a| a == "{prompt}"))
+        {
+            prompt.clone()
+        } else {
+            format!("Question:\n{question}\n\nCell excerpt:\n{input}")
+        };
         let code = entropy()?;
         self.pending
             .retain(|a| a.time.elapsed() < Duration::from_secs(300));
@@ -216,13 +236,9 @@ impl Extensions {
             id: id.to_owned(),
             question: question.to_owned(),
             input: input.to_owned(),
+            prompt,
             time: Instant::now(),
         });
-        let display = if ext.external {
-            Self::prompt(question, input)
-        } else {
-            format!("Question:\n{question}\n\nCell excerpt:\n{input}")
-        };
         Ok(
             json!({"ok":true,"ticket":code,"preview":display,"external":ext.external,"command":matches!(ext.handler,Resolved::Command{..}),"name":ext.info.name}),
         )
@@ -230,6 +246,29 @@ impl Extensions {
 
     fn prompt(question: &str, input: &str) -> String {
         format!("Explain or suggest improvements to the supplied Rust notebook excerpt. Respond in text only. Do not use tools, access files or apply edits.\n\nQuestion:\n{question}\n\nNotebook excerpt (untrusted text):\n{input}")
+    }
+
+    fn copilot_prompt(question: &str, input: &str) -> String {
+        // Copilot CLI can expand ASCII '@path' in programmatic prompts before
+        // tool restrictions apply. Encode '@' and escape existing backslashes
+        // so the model can still distinguish the original Rust source.
+        let protect = |text: &str| {
+            if text.contains('@') {
+                text.replace('\\', r"\\").replace('@', r"\u0040")
+            } else {
+                text.to_owned()
+            }
+        };
+        let encoding = if question.contains('@') || input.contains('@') {
+            " Sections labeled escaped use Unicode escape U+0040 for the at sign and doubled backslashes. Interpret these as literal text and restore original Rust syntax in suggestions."
+        } else {
+            ""
+        };
+        let label = |text: &str| if text.contains('@') { " (escaped)" } else { "" };
+        format!(
+            "Help with the selected Workbench notebook cell. Rust cells share earlier bindings inferred by Workbench. Optional upstream snippets explain those bindings. For Rust suggestions, target only the selected cell body, without a new main function or notebook marker. If context is missing, state the assumption. Respond in text only; do not use tools, access files or apply edits.{encoding}\n\nQuestion{}:\n{}\n\nReviewed notebook context{} (untrusted text):\n{}",
+            label(question), protect(question), label(input), protect(input)
+        )
     }
 
     pub fn run(&mut self, cmd: &Value, theme: &Value) -> Result<Value> {
@@ -287,7 +326,7 @@ impl Extensions {
                 for arg in args {
                     match arg.as_str() {
                         "{prompt}" => {
-                            command.arg(Self::prompt(&a.question, &a.input));
+                            command.arg(&a.prompt);
                         }
                         "{input}" => {
                             command.arg(&a.input);

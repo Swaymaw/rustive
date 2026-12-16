@@ -94,7 +94,7 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     // Independent folder grant enables file management and Markdown editing.
     await register("notebook",notebooks);
     await page.getByLabel("File actions for notebooks").click();
-    await page.getByRole("button",{name:"New file",exact:true}).click();
+    await page.getByLabel("Workspace files").getByRole("button",{name:"New file",exact:true}).click();
     await page.getByLabel("Name",{exact:true}).fill("notes.md");
     await page.locator("#file-form").getByRole("button",{name:"Save",exact:true}).click();
     await text("#title","notes.md");

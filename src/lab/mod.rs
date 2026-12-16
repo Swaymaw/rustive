@@ -6,7 +6,7 @@ mod picker;
 mod registry;
 mod theme;
 
-use crate::{auto::Session, notebook_edit, runner};
+use crate::{auto::Session, notebook::Notebook, notebook_edit, runner};
 use paths::{abs, atomic, entropy, hash, name, read, read_text, Registry, Result, MAX_SOURCE};
 use registry::Recipes;
 use serde_json::{json, Value};
@@ -40,6 +40,7 @@ struct Lab {
     extensions: extensions::Extensions,
     text_edit: bool,
     history: history::History,
+    cell_history: history::CellHistory,
 }
 
 fn flag(v: &Value, k: &str) -> Result<String> {
@@ -74,6 +75,7 @@ impl Lab {
             extensions: extensions::Extensions::load(extension_dirs)?,
             text_edit,
             history: history::History::default(),
+            cell_history: history::CellHistory::default(),
         })
     }
     fn persist(&self) -> Result<()> {
@@ -241,6 +243,7 @@ impl Lab {
                 let answer = files::action(&self.registry, &v)?;
                 if let Some(path) = old {
                     self.history.clear(&path);
+                    self.cell_history.clear(&path);
                 }
 
                 if matches!(
@@ -253,7 +256,8 @@ impl Lab {
                 return Ok(answer);
             }
             "open" | "save" | "run" | "run_all" | "reset" | "undo" | "add_cell" | "delete_cell"
-            | "move_cell" | "save_markdown" | "format" | "format_cell" => {}
+            | "move_cell" | "save_cell" | "save_markdown" | "undo_cell" | "format"
+            | "format_cell" => {}
             _ => return Err("Unknown Lab action.".into()),
         }
         let file = self.registry.resolve(&rel)?;
@@ -325,10 +329,51 @@ impl Lab {
             let formatted = rustfmt(&file, &draft, &edition, action == "format_cell")?;
             return Ok(json!({"ok":true,"formatted":formatted}));
         }
+        let prior_layout = Notebook::parse(source.clone()).ok();
+        let prior_ids = prior_layout.as_ref().map(|layout| {
+            self.cell_history
+                .layout(&file, &revision, layout.cells.len())
+        });
+        let position = v["cell"]
+            .as_u64()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| usize::try_from(n).ok());
+        let selected = position.and_then(|i| prior_layout.as_ref()?.cells.get(i));
+        let mut consumed = None;
         let mut write = false;
         match action.as_str() {
             "save" => {
                 source = flag(&v, "source")?;
+                write = true;
+            }
+            "save_cell" => {
+                let cell = selected.ok_or("Cell does not exist.")?;
+                let start = cell.body_start(&source);
+                let mut replacement = flag(&v, "source")?;
+                if replacement.contains('\0') {
+                    return Err("Rust source contains a NUL byte.".into());
+                }
+                if cell.end != source.len()
+                    && !replacement.is_empty()
+                    && !replacement.ends_with('\n')
+                {
+                    replacement.push('\n');
+                }
+                source.replace_range(start..cell.end, &replacement);
+                write = true;
+            }
+            "undo_cell" => {
+                let cell = selected.ok_or("Cell does not exist.")?;
+                let id = prior_ids
+                    .as_ref()
+                    .and_then(|ids| ids.get(position?))
+                    .ok_or("Cell does not exist.")?;
+                let (index, prior) = self
+                    .cell_history
+                    .prior(*id, &source[cell.body_start(&source)..cell.end])
+                    .ok_or("No saved edit for this cell to undo.")?;
+                source.replace_range(cell.body_start(&source)..cell.end, prior);
+                consumed = Some(index);
                 write = true;
             }
             "add_cell" | "delete_cell" | "move_cell" | "save_markdown" => {
@@ -357,19 +402,82 @@ impl Lab {
             if source.len() > MAX_SOURCE {
                 return Err("Notebook exceeds 1 MiB.".into());
             }
+            let next_layout = Notebook::parse(source.clone()).ok();
+            if next_layout.as_ref().is_some_and(|n| n.cells.len() > 128) {
+                return Err("At most 128 cells are supported.".into());
+            }
+            if matches!(action.as_str(), "save_cell" | "save_markdown" | "undo_cell") {
+                let prior = std::str::from_utf8(&before).map_err(|e| e.to_string())?;
+                let selected = selected.ok_or("Cell does not exist.")?;
+                let next = next_layout
+                    .as_ref()
+                    .and_then(|n| n.cells.get(position?))
+                    .ok_or(
+                    "Keep cell delimiters intact; use Edit source to change notebook structure.",
+                )?;
+                if prior[..selected.start] != source[..next.start]
+                    || prior[selected.end..] != source[next.end..]
+                    || prior_layout.as_ref().map(|l| l.cells.len())
+                        != next_layout.as_ref().map(|l| l.cells.len())
+                {
+                    return Err("Keep cell delimiters intact; use Edit source to change notebook structure.".into());
+                }
+            }
             atomic(&file, source.as_bytes(), Some(&before))?;
+            if let Some(index) = consumed {
+                self.cell_history.consume(index);
+            }
             let label = match action.as_str() {
                 "add_cell" => "add cell",
                 "delete_cell" => "delete cell",
                 "move_cell" => "move cell",
                 "save_markdown" => "Markdown edit",
                 "format" => "format",
+                "undo_cell" => "cell undo",
                 _ => "source edit",
             };
             self.history
                 .record(&file, &before, source.as_bytes(), label);
             revision = hash(source.as_bytes());
+            if let (Some(ids), Some(next)) = (prior_ids, next_layout) {
+                if let Some(ids) = self.cell_history.transition(
+                    ids,
+                    next.cells.len(),
+                    &action,
+                    position,
+                    v["where"] == "above",
+                    v["direction"] == "up",
+                ) {
+                    if matches!(action.as_str(), "save_cell" | "save_markdown") {
+                        if let (Some(i), Some(prior_cell)) = (position, selected) {
+                            let next_cell = &next.cells[i];
+                            let prior = std::str::from_utf8(&before).map_err(|e| e.to_string())?;
+                            self.cell_history.record(
+                                ids[i],
+                                &prior[prior_cell.body_start(prior)..prior_cell.end],
+                                &source[next_cell.body_start(&source)..next_cell.end],
+                            );
+                        }
+                    }
+                    self.cell_history.store(&file, &revision, &ids);
+                }
+            }
         }
+        let layout = Notebook::parse(source.clone()).ok();
+        let cell_features = layout.as_ref().map(|layout| {
+            self.cell_history
+                .layout(&file, &revision, layout.cells.len())
+                .into_iter()
+                .zip(&layout.cells)
+                .map(|(id, slot)| {
+                    (
+                        id,
+                        self.cell_history
+                            .available(id, &source[slot.body_start(&source)..slot.end]),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
         let undo = self.history.label(&file).map(str::to_owned);
         let describe = |state: &mut Value| {
             state["undo"] = json!(undo);
@@ -397,11 +505,20 @@ impl Lab {
         }
         if let Some(cells) = state["cells"].as_array_mut() {
             for c in cells.iter_mut() {
+                if let Some(&(id, undo)) = c["number"]
+                    .as_u64()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|i| cell_features.as_ref()?.get(i))
+                {
+                    c["id"] = json!(id);
+                    c["undo"] = json!(undo);
+                }
                 if !c["cached"].as_bool().unwrap_or_default() && c["last"].is_null() {
                     if let Some(old) = c["number"]
                         .as_u64()
                         .and_then(|i| session.previous.get(&i))
-                        .filter(|x| x["label"] == c["label"])
+                        .filter(|x| x["label"] == c["label"] && x["id"] == c["id"])
                     {
                         c["last"] = old["last"].clone();
                         c["stale"] = json!(!c["last"].is_null());
@@ -636,7 +753,9 @@ pub fn serve(args: Vec<OsString>) -> Result<()> {
                     req,
                     200,
                     "text/html; charset=utf-8",
-                    include_str!("../../lab_static/index.html").replace("{{TOKEN}}", &token),
+                    include_str!("../../lab_static/index.html")
+                        .replace("{{TOKEN}}", &token)
+                        .replace("{{VERSION}}", env!("CARGO_PKG_VERSION")),
                 ),
                 "/lab.js" => respond(
                     req,

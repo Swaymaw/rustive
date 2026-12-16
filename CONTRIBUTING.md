@@ -14,4 +14,4 @@ npm test
 
 Use `CHROMIUM` to point to an existing browser and `PLAYWRIGHT_MODULE` for an already installed Playwright Core. Use a disposable state directory for tests or screenshots. Test OS Trash using isolated fixtures and keep native behavior platform-specific. Copilot tests must use the mock, not a real account. Changes to extension permissions or notebook source formats should include an explicit migration/test. See [design-flow.md](design-flow.md) and [EXTENSIONS.md](EXTENSIONS.md) for entry points.
 
-The supplied CI checks Rust across Linux, macOS and Windows and runs the browser tests on Linux. No workflow publishes or deploys anything. Please settle the [license decision](LICENSE-DECISION.md) before accepting public contributions or publishing the package.
+The supplied CI checks Rust across Linux, macOS and Windows and runs the browser tests on Linux. No workflow publishes or deploys anything. Contributions are made under the [Apache License 2.0](LICENSE). Submit only changes you have the right to contribute; keep third-party notices. See [release checks](OPEN-SOURCE.md) before distributing prebuilt binaries or publishing a crate.

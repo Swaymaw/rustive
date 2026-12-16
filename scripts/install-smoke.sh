@@ -27,6 +27,8 @@ if command -v curl >/dev/null 2>&1; then
   if [ -z "$origin" ]; then cat "$tmp/server.log"; exit 1; fi
   curl -fsS "$origin/" > "$tmp/page.html"
   grep 'Workbench Lab' "$tmp/page.html"
+  version="$("$binary" --version | awk '{print $NF}')"
+  grep -F "class=\"version-tag\">$version<" "$tmp/page.html"
   curl -fsS "$origin/render.mjs" > "$tmp/render.mjs"
   grep 'export function paint' "$tmp/render.mjs"
 fi

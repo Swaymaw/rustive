@@ -12,4 +12,6 @@
 | `extensions/`, `examples/extensions/` | Bundled Copilot manifest and an offline extension example. |
 | `tests/`, `scripts/`, `bench/`, `.github/` | Behavior tests, install smoke, baseline measurements and contributor automation. |
 
-Browser action → host/origin/session check → granted-path and revision validation → parser/plan → worker build → cached execution → typed result → text-only browser rendering. Extension action → enabled manifest → show exact input → one-use approval → template or isolated-cwd subprocess → returned suggestion. No automatic application of model output.
+Browser action → host/origin/session check → granted-path and revision validation → parser/plan → dependency-slice worker build → cached execution → typed result → text-only browser rendering. Extension action → enabled manifest → show exact input → one-use approval → template or isolated-cwd subprocess → returned suggestion. No automatic application of model output.
+
+A cell edit records a bounded preimage under its in-session cell ID; moving the cell changes its position, not that ID. Saved-cell undo replaces only that body and validates the file revision again. Compile and runtime diagnostics travel through the cell-output response, so the browser doesn’t need to guess where to show them.

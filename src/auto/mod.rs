@@ -1,8 +1,9 @@
+mod diagnostics;
 mod kernel;
 mod neighbors;
 mod plan;
 use crate::{failure, runner};
-use plan::Plan;
+use plan::{GeneratedCell, Plan};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,7 +23,7 @@ edition = "2021"
 
 [dependencies]
 serde = "=1.0.230"
-serde_json = { version = "=1.0.149", features = ["float_roundtrip"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 "#;
 
 fn clip(s: &str) -> String {
@@ -38,30 +39,8 @@ fn clip(s: &str) -> String {
     }
 }
 
-fn map_lines(text: &str, path: &Path, lines: &[(usize, usize, usize)]) -> String {
-    let prefix = "generated-cell-wrapper.rs:";
-    let mut rest = text;
-    let mut mapped = String::new();
-    while let Some((head, tail)) = rest.split_once(prefix) {
-        mapped.push_str(head);
-        let size = tail.bytes().take_while(u8::is_ascii_digit).count();
-        if let Some(n) = tail[..size]
-            .parse::<usize>()
-            .ok()
-            .filter(|_| tail[size..].starts_with(':'))
-        {
-            if let Some(&(start, _, original)) = lines.iter().find(|&&(s, e, _)| s <= n && n < e) {
-                mapped.push_str(&format!("{}:{}", path.display(), original + n - start));
-                rest = &tail[size..];
-                continue;
-            }
-        }
-        mapped.push_str(prefix);
-        rest = tail;
-    }
-    mapped.push_str(rest);
-    mapped
-}
+type Schemas = BTreeMap<usize, BTreeSet<String>>;
+type CompileErrors = BTreeMap<usize, String>;
 
 pub(crate) struct Session {
     path: PathBuf,
@@ -69,12 +48,12 @@ pub(crate) struct Session {
     history: BTreeMap<usize, (String, Value)>,
     base: runner::Scratch,
     plan: Option<Plan>,
-    built: bool,
+    built: Option<Schemas>,
     linked: Option<u64>,
-    cache: BTreeSet<usize>,
+    cache: Schemas,
     logs: BTreeMap<usize, Value>,
     diagnostics: String,
-    mapping: Vec<(usize, usize, usize)>,
+    mapping: Vec<GeneratedCell>,
 }
 
 impl Session {
@@ -96,9 +75,9 @@ impl Session {
             path: path.to_owned(),
             base,
             plan: None,
-            built: false,
+            built: None,
             linked: None,
-            cache: BTreeSet::new(),
+            cache: Schemas::new(),
             logs: BTreeMap::new(),
             diagnostics: String::new(),
             mapping: Vec::new(),
@@ -136,101 +115,96 @@ impl Session {
         if same && self.linked.is_none() {
             return Ok(());
         }
-        let (_, paths) = neighbors::link(&src, &self.path)?;
+        let plan = if same { None } else { Some(Plan::parse(src)?) };
+        let shared = &plan.as_ref().or(self.plan.as_ref()).unwrap().shared;
+        let (_, paths) = neighbors::link(shared, &self.path)?;
         let linked = (!paths.is_empty())
             .then(|| neighbors::stamp(&paths))
             .transpose()?;
         if same {
             if self.linked != linked {
-                self.invalidate(self.cache.clone());
-                self.built = false;
+                self.invalidate(self.cache.keys().copied().collect());
+                self.built = None;
                 self.diagnostics.clear();
             }
             self.linked = linked;
             return Ok(());
         }
-        let dependencies_changed = self.linked != linked;
-        self.linked = linked;
-        let plan = Plan::parse(src)?;
+        let plan = plan.unwrap();
         if plan.cells.len() > 128 {
             return Err("At most 128 cells are supported".into());
         }
+        let dependencies_changed = self.linked != linked;
+        self.linked = linked;
         if let Some(previous) = &self.plan {
-            let clear = dependencies_changed
-                || previous.shared_key != plan.shared_key
-                || previous.cells.len() != plan.cells.len();
+            let clear = dependencies_changed || previous.shared_key != plan.shared_key;
+            // An append preserves every preceding cell's cache. Insert/delete
+            // only change positional cache identity at the first shifted slot.
+            let shift = (previous.cells.len() != plan.cells.len()).then(|| {
+                previous
+                    .cells
+                    .iter()
+                    .zip(&plan.cells)
+                    .position(|(a, b)| a.code != b.code || a.label != b.label)
+                    .unwrap_or(previous.cells.len().min(plan.cells.len()))
+            });
+            if let Some(i) = shift {
+                self.history.retain(|&cell, _| cell < i);
+            }
+            if shift.is_none() {
+                // Reordering duplicate labels must not attach another cell's
+                // stale result to the same numeric position.
+                let prior_codes = previous
+                    .cells
+                    .iter()
+                    .map(|c| c.code.as_str())
+                    .collect::<BTreeSet<_>>();
+                self.history.retain(|&i, _| {
+                    previous
+                        .cells
+                        .get(i)
+                        .zip(plan.cells.get(i))
+                        .is_some_and(|(old, new)| {
+                            old.code == new.code || !prior_codes.contains(new.code.as_str())
+                        })
+                });
+            }
             let dirty = previous
                 .cells
                 .iter()
                 .enumerate()
                 .filter(|(i, old)| {
-                    clear || {
-                        let new = &plan.cells[*i];
-                        old.code != new.code
-                            || old.exports != new.exports
-                            || old.inputs != new.inputs
-                    }
+                    clear
+                        || shift.is_some_and(|j| *i >= j)
+                        || plan.cells.get(*i).is_none_or(|new| {
+                            old.code != new.code
+                                || old.exports != new.exports
+                                || old.inputs != new.inputs
+                        })
                 })
                 .map(|(i, _)| i)
                 .collect();
             self.invalidate(dirty);
         }
-        self.built = false;
+        self.built = None;
         self.diagnostics.clear();
         self.plan = Some(plan);
         Ok(())
     }
 
-    fn build(&mut self) -> Result<(), String> {
-        if self.built {
+    fn build(&mut self, schema: &Schemas, target: usize) -> Result<(), CompileErrors> {
+        if self.built.as_ref() == Some(schema) {
             return Ok(());
         }
+        self.built = None;
         let plan = self.plan.as_ref().unwrap();
         let root = &self.base.0;
-        let (original_snapshot, _) = neighbors::link(&plan.original, &self.path)?;
-        if let Some(kernel) = &self.kernel {
-            fs::write(root.join("src/original.rs"), &original_snapshot)
-                .map_err(|e| e.to_string())?;
-            let checked = kernel.compile(root, true, &self.path)?;
-            self.diagnostics = checked.stderr.clone();
-            if !checked.success() {
-                return Err("The .rs file did not compile in the selected Cargo kernel.".into());
-            }
-        } else {
-            let mut native =
-                Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
-            // Check the exact snapshot the graph used, but keep it private; never
-            // run the original main or write Cargo output beside the notebook.
-            let original = root.join("standalone.rs");
-            fs::write(&original, &original_snapshot).map_err(|e| e.to_string())?;
-            let mut main_remap = original.as_os_str().to_os_string();
-            main_remap.push("=");
-            main_remap.push(&self.path);
-            native
-                .args([
-                    "--edition=2021",
-                    "--crate-name",
-                    "rnb_standalone",
-                    "--emit=metadata",
-                    "--remap-path-prefix",
-                ])
-                .arg(main_remap)
-                .arg(&original)
-                .arg("-o")
-                .arg(root.join("standalone.rmeta"));
-            let checked =
-                runner::capture(native, root, runner::COMPILER_LIMIT).map_err(|e| e.to_string())?;
-            self.diagnostics = checked.stderr.clone();
-            if !checked.success() {
-                return Err("The .rs file did not compile as standalone Rust.".into());
-            }
-        }
-        let (generated, mapping) = plan.generate(self.kernel.is_some());
-        self.mapping = mapping;
-        let (generated, _) = neighbors::link(&generated, &self.path)?;
-        fs::write(root.join("src/main.rs"), generated).map_err(|e| e.to_string())?;
+        let fail = |error: String| BTreeMap::from([(target, error)]);
+        let (generated, mapping) = plan.generate(self.kernel.is_some(), schema);
+        let (generated, _) = neighbors::link(&generated, &self.path).map_err(fail)?;
+        fs::write(root.join("src/main.rs"), generated).map_err(|e| fail(e.to_string()))?;
         let built = if let Some(kernel) = &self.kernel {
-            kernel.compile(root, false, &self.path)?
+            kernel.compile(root)
         } else {
             let mut cargo =
                 Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
@@ -245,19 +219,89 @@ impl Session {
                     "--quiet",
                     "--color",
                     "never",
+                    "--message-format=json",
                     "--",
                     "--remap-path-prefix",
                 ])
                 .arg(remap);
-            runner::capture(cargo, root, runner::COMPILER_LIMIT).map_err(|e| e.to_string())?
-        };
-        self.diagnostics
-            .push_str(&map_lines(&built.stderr, &self.path, &self.mapping));
-        if !built.success() {
-            return Err("The source compiles, but the cell wrapper does not. Use owned JSON-compatible bindings across cells, and rebind rather than mutating an imported value. See the compiler diagnostics.".into());
+            runner::capture(cargo, root, runner::COMPILER_LIMIT).map_err(|e| e.to_string())
         }
-        self.built = true;
+        .map_err(fail)?;
+        if !built.success() {
+            let errors = diagnostics::compiler(
+                &built.stdout,
+                &self.path,
+                &mapping,
+                plan.shared.lines().count(),
+                target,
+            );
+            return Err(if errors.is_empty() {
+                fail(format!("{}: {}", failure(&built), built.stderr))
+            } else {
+                errors
+            });
+        }
+        self.mapping = mapping;
+        self.built = Some(schema.clone());
         Ok(())
+    }
+
+    fn planning_errors(&self, order: &[usize]) -> CompileErrors {
+        let plan = self.plan.as_ref().unwrap();
+        order
+            .iter()
+            .filter_map(|&i| {
+                plan.cells[i]
+                    .parse_error
+                    .as_ref()
+                    .map(|e| (i, format!("{}: {e}", self.path.display())))
+            })
+            .collect()
+    }
+
+    fn schemas(&mut self, order: &[usize]) -> (Schemas, Schemas) {
+        let plan = self.plan.as_ref().unwrap();
+        let mut needed: Schemas = order.iter().map(|&i| (i, BTreeSet::new())).collect();
+        for &i in order {
+            for (&j, fields) in &plan.cells[i].inputs {
+                needed.get_mut(&j).unwrap().extend(fields.iter().cloned());
+            }
+        }
+        let dirty = self
+            .cache
+            .iter()
+            .filter(|(i, fields)| needed.get(i).is_some_and(|n| !n.is_subset(fields)))
+            .map(|(&i, _)| i)
+            .collect();
+        self.invalidate(dirty);
+        let plan = self.plan.as_ref().unwrap();
+        let mut preferred = Schemas::new();
+        for (&i, required) in &mut needed {
+            if let Some(cached) = self.cache.get(&i) {
+                preferred.insert(i, cached.clone());
+                *required = cached.clone();
+            } else {
+                preferred.insert(i, plan.cells[i].exports.clone());
+            }
+        }
+        (preferred, needed)
+    }
+
+    fn record_errors(&mut self, errors: CompileErrors, message: &str) -> Vec<Value> {
+        errors
+            .into_iter()
+            .map(|(i, text)| {
+                self.logs.insert(
+                    i,
+                    json!({
+                        "stdout":"",
+                        "stderr":clip(&text),
+                        "error":format!("Cell {}: {message}", i + 1),
+                    }),
+                );
+                json!({"cell":i+1,"status":"failed"})
+            })
+            .collect()
     }
 
     fn run(&mut self, target: usize) -> Result<Value, String> {
@@ -266,10 +310,27 @@ impl Session {
         if cell.markdown.is_some() {
             return Err("Markdown cells are rendered, not executed.".into());
         }
-        self.build()?;
-        let order = self.plan.as_ref().unwrap().order(target);
+        let order = plan.order(target);
         self.invalidate(BTreeSet::from([target]));
-        self.execute(order)
+        let planning_errors = self.planning_errors(&order);
+        if !planning_errors.is_empty() {
+            return Ok(json!(
+                self.record_errors(planning_errors, "Cannot prepare Rust cell.")
+            ));
+        }
+        let (preferred, required) = self.schemas(&order);
+        let first = self.build(&preferred, target);
+        let result = if first.is_err() && preferred != required {
+            // A later consumer might want to serialize an otherwise usable
+            // local (e.g. a borrow). Retry without any optional exports.
+            self.build(&required, target)
+        } else {
+            first
+        };
+        if let Err(errors) = result {
+            return Ok(json!(self.record_errors(errors, "Rust compilation failed.")));
+        }
+        Ok(json!(self.execute(&order)))
     }
 
     fn run_all(&mut self) -> Result<Value, String> {
@@ -280,18 +341,36 @@ impl Session {
             .enumerate()
             .filter_map(|(i, c)| c.markdown.is_none().then_some(i))
             .collect::<Vec<_>>();
-        if order.is_empty() {
+        let Some(&first) = order.first() else {
             return Ok(json!([]));
-        }
-        self.build()?;
+        };
         self.invalidate(order.iter().copied().collect());
-        self.execute(order)
-    }
-
-    fn execute(&mut self, order: Vec<usize>) -> Result<Value, String> {
+        if self.planning_errors(&order).is_empty() {
+            let (preferred, _) = self.schemas(&order);
+            if self.build(&preferred, first).is_ok() {
+                return Ok(json!(self.execute(&order)));
+            }
+        }
+        // Valid and successfully executed entries remain available even if a
+        // later cell cannot compile. Report the first blocking cell in order.
         let mut activity = Vec::new();
         for i in order {
-            if self.cache.contains(&i) {
+            let result = self.run(i)?;
+            let actions = result.as_array().ok_or("Missing cell activity")?;
+            activity.extend(actions.iter().filter(|a| a["status"] != "reused").cloned());
+            if actions.iter().any(|a| a["status"] == "failed") {
+                break;
+            }
+        }
+        Ok(json!(activity))
+    }
+
+    fn execute(&mut self, order: &[usize]) -> Vec<Value> {
+        let mut activity = Vec::new();
+        let schema = self.built.as_ref().unwrap().clone();
+        let shared_lines = self.plan.as_ref().unwrap().shared.lines().count();
+        for &i in order {
+            if self.cache.contains_key(&i) {
                 activity.push(json!({"cell":i+1,"status":"reused"}));
                 continue;
             }
@@ -312,42 +391,52 @@ impl Session {
                 .filter(|&n| n > 0)
                 .unwrap_or(120);
             program
-                .current_dir(self.path.parent().ok_or("No notebook folder")?)
+                .current_dir(self.path.parent().unwrap_or(Path::new(".")))
                 .arg(self.base.0.join("cache"))
                 .arg(i.to_string());
-            let stage = runner::capture(program, &self.base.0, Duration::from_secs(seconds))
-                .map_err(|e| e.to_string())?;
+            let stage = match runner::capture(program, &self.base.0, Duration::from_secs(seconds)) {
+                Ok(stage) => stage,
+                Err(error) => {
+                    activity.extend(self.record_errors(
+                        BTreeMap::from([(i, error.to_string())]),
+                        "Could not start Rust cell.",
+                    ));
+                    break;
+                }
+            };
             let succeeded = stage.success() && self.cache_file(i).is_file();
             let status = if succeeded { "ran" } else { "failed" };
             let detail = if succeeded {
                 None
+            } else if stage.success() {
+                Some(format!("Cell {} exited without producing a result.", i + 1))
             } else {
                 Some(format!("Cell {}: {}", i + 1, failure(&stage)))
             };
             self.logs.insert(
                 i,
-                json!({"stdout":clip(&stage.stdout),"stderr":clip(&map_lines(&stage.stderr,&self.path,&self.mapping)),"error":detail}),
+                json!({"stdout":clip(&stage.stdout),"stderr":clip(&diagnostics::map_runtime(&stage.stderr,&self.path,&self.mapping,shared_lines)),"error":detail}),
             );
             activity.push(json!({"cell":i+1,"status":status}));
             if !succeeded {
                 let _ = fs::remove_file(self.cache_file(i));
                 break;
             }
-            self.cache.insert(i);
+            self.cache.insert(i, schema[&i].clone());
             let cell = &self.plan.as_ref().unwrap().cells[i];
             self.history.insert(
                 i,
                 (
                     cell.label.clone(),
-                    json!({"output":self.logs.get(&i),"values":self.preview(i,cell)}),
+                    json!({"output":self.logs.get(&i),"values":self.preview(i)}),
                 ),
             );
         }
-        Ok(json!(activity))
+        activity
     }
 
-    fn preview(&self, i: usize, c: &plan::Cell) -> Value {
-        if !c.exports.is_empty() {
+    fn preview(&self, i: usize) -> Value {
+        if let Some(fields) = self.cache.get(&i).filter(|s| !s.is_empty()) {
             fs::metadata(self.cache_file(i))
                 .ok()
                 .map(|m| {
@@ -356,7 +445,7 @@ impl Session {
                             .ok()
                             .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok());
                         values
-                            .map(|vs| json!(c.exports.iter().zip(vs).collect::<BTreeMap<_, _>>()))
+                            .map(|vs| json!(fields.iter().zip(vs).collect::<BTreeMap<_, _>>()))
                             .unwrap_or(Value::Null)
                     } else {
                         json!({"preview":"Value exceeds 16 KiB; cached in full."})
@@ -375,11 +464,13 @@ impl Session {
             .flat_map(|plan| plan.cells.iter())
             .enumerate()
             .map(|(i, c)| {
-                let cached = self.cache.contains(&i);
-                let preview = if cached { self.preview(i,c) } else { Value::Null };
+                let cached = self.cache.contains_key(&i);
+                let preview = self.preview(i);
                 let last = self.history.get(&i).filter(|(label,_)| label == &c.label).map(|(_,value)|value);
                 json!({"number":i+1,"label":c.label,"line":c.line,"code":c.code,
                 "deps":c.inputs.keys().map(|i|i+1).collect::<Vec<_>>(),"exports":c.exports,
+                "inputs":c.inputs.iter().map(|(i, names)|(i+1,names)).collect::<BTreeMap<_,_>>(),
+                "parse_error":c.parse_error,
                 "cached":cached,"values":preview,"output":self.logs.get(&i),
                 "last":last,"stale":!cached && last.is_some(),"edit_from":c.edit_from,"edit_to":c.edit_to,
                 "kind":if c.markdown.is_some(){"markdown"}else{"rust"},"markdown":c.markdown})

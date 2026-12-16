@@ -167,26 +167,42 @@ fn main() {
 }
 
 #[test]
-fn invalid_rust_and_uncacheable_borrows_have_distinct_errors() {
+fn compiler_diagnostics_are_attached_to_the_cell_that_caused_them() {
     let dir = Project::new();
     let path = dir.update("fn main() {\n// %% Native error\nlet value: u32 = \"not an integer\";\nprintln!(\"{value}\");\n}\n");
     let mut engine = Engine::start(&path);
     let invalid = engine.run(1);
-    assert_eq!(invalid["ok"], false);
-    assert!(invalid["error"]
-        .as_str()
-        .unwrap()
-        .contains("standalone Rust"));
-    assert!(invalid["diagnostics"]
-        .as_str()
-        .unwrap()
-        .contains("notebook.rs:3"));
+    assert_eq!(invalid["ok"], true, "{invalid}");
+    assert_eq!(invalid["activity"], json!([{"cell":1,"status":"failed"}]));
+    assert!(
+        invalid["cells"][0]["output"]["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("notebook.rs:3"),
+        "{invalid}"
+    );
 
     dir.update("fn main() {\n// %% source\nlet owned = String::from(\"abc\");\nlet borrowed = owned.as_str();\n// %% use\nprintln!(\"{borrowed}\");\n}\n");
+    let standalone = engine.run(1);
+    assert_eq!(
+        standalone["activity"],
+        json!([{"cell":1,"status":"ran"}]),
+        "{standalone}"
+    );
+    // This borrow can run as a local, but a cell that actually imports the
+    // borrowed binding requires owned serializable output from cell 1.
     let borrowed = engine.run(2);
-    assert_eq!(borrowed["ok"], false);
+    assert_eq!(borrowed["ok"], true, "{borrowed}");
+    assert_eq!(
+        borrowed["activity"],
+        json!([{"cell":1,"status":"failed"}]),
+        "{borrowed}"
+    );
     assert!(
-        borrowed["error"].as_str().unwrap().contains("cell wrapper"),
+        borrowed["cells"][0]["output"]["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("E0515"),
         "{borrowed}"
     );
 
@@ -236,4 +252,129 @@ fn a_changed_source_revision_is_not_executed() {
         .unwrap()
         .contains("before the run"));
     assert!(!dir.0.join("marker").exists());
+}
+
+#[test]
+fn running_before_or_after_an_unrelated_broken_cell_is_isolated() {
+    let dir = Project::new();
+    let source = "fn main() {\n// %% First\nprintln!(\"first\");\n// %% Broken\nlet bad: u32 = \"text\";\n// %% Independent\nprintln!(\"independent\");\n}\n";
+    let path = dir.update(source);
+    let mut engine = Engine::start(&path);
+    let earlier = engine.run(1);
+    assert_eq!(
+        earlier["cells"][0]["output"]["stdout"], "first\n",
+        "{earlier}"
+    );
+    let later = engine.run(3);
+    assert_eq!(
+        later["cells"][2]["output"]["stdout"], "independent\n",
+        "{later}"
+    );
+    let broken = engine.run(2);
+    assert_eq!(
+        broken["activity"],
+        json!([{"cell":2,"status":"failed"}]),
+        "{broken}"
+    );
+    let diag = broken["cells"][1]["output"]["stderr"].as_str().unwrap();
+    assert!(
+        diag.contains("notebook.rs:5:") && diag.contains("mismatched types"),
+        "{diag}"
+    );
+    assert!(broken["cells"][0]["output"]["error"].is_null());
+
+    for bad in ["let bad = ;", "let bad = (", "let bad = {"] {
+        dir.update(&source.replace("let bad: u32 = \"text\";", bad));
+        let later = engine.run(3);
+        assert_eq!(later["cells"].as_array().unwrap().len(), 3, "{later}");
+        assert_eq!(
+            later["cells"][2]["output"]["stdout"], "independent\n",
+            "{later}"
+        );
+        let broken = engine.run(2);
+        assert_eq!(
+            broken["activity"],
+            json!([{"cell":2,"status":"failed"}]),
+            "{broken}"
+        );
+        assert!(
+            broken["cells"][1]["output"]["stderr"]
+                .as_str()
+                .unwrap()
+                .contains("line 5"),
+            "{broken}"
+        );
+    }
+}
+
+#[test]
+fn run_all_keeps_earlier_output_and_stops_at_first_compilation_error() {
+    let dir = Project::new();
+    let path = dir.update("fn main() {\n// %% First\nlet value = 42;\nprintln!(\"{value}\");\n// %% Broken\nlet _: &str = value;\n// %% Not run\nstd::fs::write(\"ran\", \"bad\").unwrap();\n}\n");
+    let mut engine = Engine::start(&path);
+    let state = engine.ask(json!({"action":"run_all"}));
+    assert_eq!(
+        state["activity"],
+        json!([{"cell":1,"status":"ran"},{"cell":2,"status":"failed"}]),
+        "{state}"
+    );
+    assert_eq!(state["cells"][0]["output"]["stdout"], "42\n", "{state}");
+    assert!(state["cells"][0]["cached"].as_bool().unwrap());
+    assert!(!dir.0.join("ran").exists());
+}
+
+#[test]
+fn syntax_error_in_referenced_producer_and_runtime_error_in_dependency_are_local() {
+    let dir = Project::new();
+    let source = "fn main() {\n// %% Producer\nlet a = ;\n// %% Consumer\nprintln!(\"{a}\");\n}\n";
+    let path = dir.update(source);
+    let mut engine = Engine::start(&path);
+    let state = engine.run(2);
+    assert_eq!(state["cells"][1]["inputs"], json!({"1":["a"]}), "{state}");
+    assert_eq!(
+        state["activity"],
+        json!([{"cell":1,"status":"failed"}]),
+        "{state}"
+    );
+    assert!(state["cells"][0]["output"]["stderr"]
+        .as_str()
+        .unwrap()
+        .contains("Rust syntax"));
+    dir.update(&source.replace("let a = ;", "let a = \"nope\".parse::<u32>().unwrap();"));
+    let state = engine.run(2);
+    assert_eq!(
+        state["activity"],
+        json!([{"cell":1,"status":"failed"}]),
+        "{state}"
+    );
+    assert!(
+        state["cells"][0]["output"]["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("notebook.rs:3:"),
+        "{state}"
+    );
+    assert!(state["cells"][1]["output"].is_null());
+}
+
+#[test]
+fn append_preserves_cell_outputs_and_reuses_upstream_work() {
+    let dir = Project::new();
+    let source = "fn main() {\n// %% Load\nlet a = std::fs::read_to_string(\"input\").unwrap();\n// %% Display\nprintln!(\"{a}\");\n}\n";
+    let path = dir.update(source);
+    fs::write(dir.0.join("input"), "cached").unwrap();
+    let mut engine = Engine::start(&path);
+    let state = engine.run(2);
+    assert_eq!(state["cells"][1]["output"]["stdout"], "cached\n", "{state}");
+    fs::remove_file(dir.0.join("input")).unwrap();
+    dir.update(&source.replace("}\n", "// %% New cell\n\n}\n"));
+    let state = engine.ask(json!({"action":"state"}));
+    assert!(state["cells"][0]["cached"].as_bool().unwrap(), "{state}");
+    assert_eq!(state["cells"][1]["output"]["stdout"], "cached\n", "{state}");
+    let state = engine.run(2);
+    assert_eq!(
+        state["activity"],
+        json!([{"cell":1,"status":"reused"},{"cell":2,"status":"ran"}]),
+        "{state}"
+    );
 }

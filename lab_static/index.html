@@ -11,7 +11,7 @@
 </head>
 <body>
   <header class="top">
-    <a class="identity" href="/" aria-label="Workbench Lab home"><span aria-hidden="true">w.</span> Workbench <b>Lab</b><small class="version-tag">0.7</small></a>
+    <a class="identity" href="/" aria-label="Workbench Lab home"><span aria-hidden="true">w.</span> Workbench <b>Lab</b><small class="version-tag">{{VERSION}}</small></a>
     <div class="top-actions"><button id="open-path" title="Open an absolute file or folder">Open Path</button><label for="kernel">Kernel</label><select id="kernel" aria-label="Kernel" disabled></select>
       <button id="settings" aria-label="Settings" title="Settings">⚙</button><details class="menu"><summary aria-label="Workspace actions">⋯</summary><div>
         <button id="register-kernel">Register Cargo kernel</button><button id="format-notebook" disabled>Format notebook</button><button id="reload" disabled>Reload file</button><button id="restart" disabled>Restart notebook session</button><button id="show-trash">Lab Trash (legacy)</button>
@@ -20,14 +20,14 @@
   </header>
   <main class="layout">
     <aside>
-      <div class="aside-head"><span>FILES</span><button id="root-reload" aria-label="Refresh file tree" title="Refresh file tree">↻</button></div>
+      <div class="aside-head"><span>FILES</span><div><button id="new-file" aria-label="New file" title="New file (Ctrl/⌘ N, or Ctrl/⌘ Alt N)">＋</button><button id="root-reload" aria-label="Refresh file tree" title="Refresh file tree">↻</button></div></div>
       <nav id="tree" aria-label="Workspace files"></nav>
     </aside>
     <section class="main" aria-label="Notebook workspace">
       <div class="tabs" id="tabs" aria-label="Open files"></div>
       <div id="view">
         <div id="empty" class="empty"><span class="eyebrow">LOCAL RUST WORKSPACE</span><h1>Open a Rust file.</h1><p>Use <strong>Open Path</strong> to add a notebook or folder. Register Cargo kernels separately, wherever their manifests live.</p></div>
-        <header id="file" class="file" hidden><div><h1 id="title"></h1><p id="path"></p></div><div class="notebook-actions"><button id="undo" aria-label="Undo saved change">↶ Undo</button><button id="add-cell" aria-label="Add cell">＋ Cell</button><button id="run-all" aria-label="Run all">Run all</button></div></header>
+        <header id="file" class="file" hidden><div><h1 id="title"></h1><p id="path"></p></div><div class="notebook-actions"><button id="full-source" aria-label="Edit notebook source">Source</button><button id="undo" aria-label="Undo saved change">↶ Undo</button><button id="add-cell" aria-label="Add cell">＋ Cell</button><button id="run-all" aria-label="Run all">Run all</button></div></header>
         <p id="error" class="error" role="alert" hidden></p>
         <details id="diagnostics" class="diagnostics" hidden><summary>Compiler diagnostics</summary><pre id="diagnostic-text"></pre></details>
         <section id="cells" aria-label="Cells"></section>
@@ -70,8 +70,9 @@
     <p id="extension-info"></p>
     <label for="extension-question">Question</label>
     <textarea id="extension-question" rows="2" spellcheck="false">Explain this cell and suggest one improvement.</textarea>
-    <label for="extension-input">Cell excerpt (edit or remove anything sensitive)</label>
+    <label for="extension-input">Cell context (edit or remove anything sensitive)</label>
     <textarea id="extension-input" rows="6" spellcheck="false"></textarea>
+    <button id="include-extension-deps" type="button" hidden>Add direct dependency source</button>
     <p id="extension-error" role="alert" hidden></p>
     <div class="dialog-actions"><button id="preview-extension" type="button">Review prompt</button><button id="run-extension" type="button" disabled>Run reviewed prompt</button></div>
     <pre id="extension-preview" hidden></pre><div id="extension-output" hidden></div>

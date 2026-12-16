@@ -1,4 +1,4 @@
-# v0.7 design notes
+# Workbench Lab design notes
 
 ## Source and execution
 
@@ -16,4 +16,17 @@ Host-native Delete is intentionally reversible when supported. No fallback perma
 
 Use a manifest/version boundary instead of package-specific UI code. Copilot is one built-in manifest, off by default. Provider input is limited to the reviewed excerpt and question; enabling a setting does not authorize sending. The browser never receives arbitrary extension JavaScript and cannot ask the backend to run an arbitrary command. The local trusted command boundary is not a sandbox.
 
-All server assets are embedded at compile time. A Cargo installation supplies a single executable, with separate persistent settings and private scratch workers. The source handoff includes CI, issue templates, contribution and security guidance. No package is published, no external upload is performed by the app without a user action, and the source's public license is left to the rights holder.
+All server assets are embedded at compile time. A Cargo installation supplies a single executable, with separate persistent settings and private scratch workers. The source handoff includes CI, issue templates, contribution and security guidance. No package is published, no external upload is performed by the app without a user action, and the source is licensed under Apache-2.0.
+
+
+## v0.8 interaction and history
+
+The file remains the source of truth. The browser saves the outgoing draft when moving to another cell. The server tracks an in-memory ID per cell, carries IDs across explicit insert/delete/move operations, and keeps bounded preimages of just that cell’s body. A cell undo changes only its own body and still uses the file revision guard. The separate notebook Undo restores a complete previous file revision. Histories are not stored in the Rust source, cannot undo notebook execution side effects, and reset on server restart. External changes, full-source rewrites or excessive history can invalidate saved undo entries.
+
+The New File action starts in the parent of the active file when that folder is granted, or the first registered folder otherwise. A browser can consume Ctrl/⌘+N before dispatching the event. We do not request fullscreen/keyboard lock; Ctrl/⌘+Alt+N and the Files **＋** button call the same form.
+
+## v0.8 execution and diagnostics
+
+For a single Run, the engine compiles the requested Rust cell and the transitive inputs inferred for it. Items outside `main` are shared and still have to compile. Run All attempts a shared build for a clean notebook, then falls back to ordered isolated runs if that build fails so earlier cells can report results. Independent earlier and later cells do not need to type-check for a selected run. Cached producers may still be included for type-checking, without executing them again if their cached exports suffice. First consumption of an extra binding can require a producer rebuild/rerun.
+
+Compiler span mapping translates generated wrapper locations back to original Rust notebook lines. Failures refer to the source cell when known, or the requested cell if shared code or Cargo has no cell location. Recognizable notebooks keep their cell boundaries through typical malformed statements and unmatched delimiters. Unclosed strings/comments or a damaged outer structure can obscure boundaries; use the full-source editor to fix those. Standalone validation is separate (for example `rustc notebook.rs` for a std-only notebook).

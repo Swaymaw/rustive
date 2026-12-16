@@ -1,3 +1,5 @@
+mod recover;
+
 use std::ops::Range;
 use syn::{spanned::Spanned, Item};
 
@@ -12,6 +14,7 @@ pub struct Cell {
 pub struct Notebook {
     #[cfg(test)]
     source: String,
+    pub(crate) open_brace: usize,
     pub(crate) close_brace: usize,
     pub cells: Vec<Cell>,
 }
@@ -67,12 +70,16 @@ fn gap_markers(source: &str, gap: Range<usize>, result: &mut Vec<(usize, String)
 
 impl Notebook {
     pub fn parse(source: String) -> Result<Self, String> {
-        let file = syn::parse_file(&source).map_err(|error| {
-            format!(
-                "Notebook syntax at line {}: {error}",
-                error.span().start().line
-            )
-        })?;
+        let file = match syn::parse_file(&source) {
+            Ok(file) => file,
+            Err(error) => {
+                let message = format!(
+                    "Notebook syntax at line {}: {error}",
+                    error.span().start().line
+                );
+                return recover::recover(source, message);
+            }
+        };
         let mut mains = file.items.iter().filter_map(|item| match item {
             Item::Fn(f) if f.sig.ident == "main" => Some(f),
             _ => None,
@@ -125,9 +132,17 @@ impl Notebook {
         Ok(Self {
             #[cfg(test)]
             source,
+            open_brace: open,
             close_brace: close,
             cells,
         })
+    }
+
+    // Preserve original offsets in the header/footer while excluding cells.
+    pub(crate) fn skeleton(&self, source: &str) -> String {
+        let mut buf = source.as_bytes().to_vec();
+        recover::blank(&mut buf[self.open_brace..self.close_brace]);
+        String::from_utf8(buf).expect("blanking preserves UTF-8")
     }
 
     #[cfg(test)]
