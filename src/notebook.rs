@@ -5,7 +5,8 @@ use syn::{spanned::Spanned, Item};
 pub struct Cell {
     pub label: String,
     pub line: usize,
-    end: usize,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 pub struct Notebook {
@@ -114,6 +115,7 @@ impl Notebook {
             .iter()
             .enumerate()
             .map(|(i, (at, label))| Cell {
+                start: *at,
                 label: label.clone(),
                 line: line(&source, *at),
                 end: markers.get(i + 1).map_or(close, |(at, _)| *at),

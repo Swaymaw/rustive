@@ -1,3 +1,4 @@
+mod auto;
 mod graph;
 mod notebook;
 mod runner;
@@ -206,6 +207,10 @@ fn cli() -> Result<ExitCode, String> {
     // runtime relative paths use the notebook's directory.
     let path = std::path::absolute(file).map_err(|e| e.to_string())?;
     let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("auto-engine")) && args.next().is_none() {
+        auto::engine(&path)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(graph) = session::read_graph(&path)? {
         return match command {
             None => dag_repl(&path, graph),
