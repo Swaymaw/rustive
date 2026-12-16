@@ -1,0 +1,20 @@
+name: Bug report
+description: Report a reproducible issue with Lab.
+body:
+  - type: textarea
+    attributes:
+      label: Versions and platform
+      placeholder: Output of workbench-lab --version, rustc --version, host OS, browser.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Reproduction
+      description: Use a small synthetic notebook. Do not include secrets, private data, or customer code.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Expected and actual
+    validations:
+      required: true

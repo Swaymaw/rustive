@@ -5,7 +5,7 @@
 - Apache-2.0 license text, Cargo license metadata, and a project notice.
 - Locked Cargo and browser test dependency graphs, contributors’ quick start, security policy, issue/PR templates, and a Linux/macOS/Windows GitHub Actions test matrix.
 - Dependency license inventory from locked Cargo metadata and the browser test lockfile. Development tooling and the GitHub Copilot CLI are not bundled in the source handoff.
-- Source install and embedded browser assets. No generated build outputs, application state, account tokens or runtime captures belong in the release archive.
+- Source install and embedded browser assets, plus editable SVG architecture documentation. The bundled Candle demo is source only and has its own dependencies. Review the actual target and dependency notices before redistributing a binary. No generated build outputs, application state, account tokens or runtime captures belong in the release archive.
 
 ## Before publishing
 

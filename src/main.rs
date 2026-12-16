@@ -1,5 +1,6 @@
 mod auto;
 mod lab;
+mod native;
 mod notebook;
 mod notebook_edit;
 mod runner;
@@ -9,11 +10,11 @@ use serde_json::{json, Value};
 use std::{
     env,
     io::{self, BufRead, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
 };
 
-const USAGE: &str = "Workbench Lab\n  workbench-lab lab [PATH] [--port PORT]\n  workbench-lab FILE.rs [cells | run N | run-all]\n  workbench-lab --version";
+const USAGE: &str = "Workbench Lab\n  workbench-lab lab [PATH] [--port PORT]\n  workbench-lab FILE.rs [--native] [--manifest-path Cargo.toml] [cells | run N | run-all]\n  workbench-lab --version";
 const COMMANDS: &str = "Commands: cells, run N, run-all, reset, help, quit. Terminal and Lab share the same cached engine.";
 
 fn plain(body: &str) -> String {
@@ -94,8 +95,7 @@ fn report(session: &mut auto::Session, cmd: Value) -> Result<(), String> {
     Ok(())
 }
 
-fn repl(path: &Path) -> Result<(), String> {
-    let mut session = auto::Session::new(path, None)?;
+fn repl(mut session: auto::Session) -> Result<(), String> {
     let input = io::stdin();
     let tty = input.is_terminal() && io::stdout().is_terminal();
     if tty {
@@ -149,25 +149,56 @@ fn cli() -> Result<(), String> {
         return Ok(());
     }
     let path = std::path::absolute(PathBuf::from(first)).map_err(|e| e.to_string())?;
-    let Some(command) = args.next() else {
-        return repl(&path);
-    };
-    if command == "auto-engine" {
-        let recipe = args.next().map(PathBuf::from);
-        if args.next().is_some() {
+    let mut remaining = args.peekable();
+    if remaining.peek().is_some_and(|v| v == "auto-engine") {
+        remaining.next();
+        let recipe = remaining.next().map(PathBuf::from);
+        if remaining.next().is_some() {
             return Err(USAGE.into());
         }
         return auto::engine(&path, recipe.as_deref());
     }
-    let arg = args.next();
-    if args.next().is_some() {
+    let mut prefer_native = false;
+    let mut manifest = None;
+    loop {
+        match remaining.peek().and_then(|v| v.to_str()) {
+            Some("--native") if !prefer_native => {
+                remaining.next();
+                prefer_native = true;
+            }
+            Some("--manifest-path") if manifest.is_none() => {
+                remaining.next();
+                manifest = Some(PathBuf::from(
+                    remaining.next().ok_or("Missing Cargo.toml path.")?,
+                ));
+            }
+            _ => break,
+        }
+    }
+    let scratch = manifest
+        .as_ref()
+        .map(|_| runner::Scratch::new())
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let recipe = manifest
+        .as_ref()
+        .zip(scratch.as_ref())
+        .map(|(m, s)| lab::cli_cargo_recipe(&path, m, &s.0))
+        .transpose()?;
+    let mut session = auto::Session::new(&path, recipe.as_deref())?;
+    session.prefer_native(prefer_native);
+    let Some(command) = remaining.next() else {
+        return repl(session);
+    };
+    let arg = remaining.next();
+    if remaining.next().is_some() {
         return Err(USAGE.into());
     }
     let json = format_command(
         command.to_str().ok_or(USAGE)?,
         arg.as_deref().and_then(std::ffi::OsStr::to_str),
     )?;
-    report(&mut auto::Session::new(&path, None)?, json)
+    report(&mut session, json)
 }
 
 fn main() -> ExitCode {

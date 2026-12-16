@@ -2,9 +2,19 @@
 
 ## Source and execution
 
-Use one comment-cell engine for browser and CLI. Rust cells remain ordinary statements inside main. Markdown needs to be commented-out Rust, but does not need a block wrapper. New edits use one line comment per Markdown line, plus a narrow `//|` escape if a line would look like a delimiter. A compatibility reader for older Markdown blocks is intentionally retained. The formatter masks Markdown bodies and restores them afterwards to preserve prose and fences.
+Use a shared comment-cell parser and frontend execution contract. Rust cells remain ordinary statements inside main. Markdown needs to be commented-out Rust, but does not need a block wrapper. New edits use one line comment per Markdown line, plus a narrow `//|` escape if a line would look like a delimiter. A compatibility reader for older Markdown blocks is intentionally retained. The formatter masks Markdown bodies and restores them afterwards to preserve prose and fences.
 
 The process works in the notebook directory for runtime I/O. For file-backed top-level module declarations, generated snapshots rebase module paths to the real sibling files; the source is not rewritten. Modules within the notebook directory are fingerprinted to invalidate affected session outputs. Broad macro-driven module layouts, compile-time includes opened relative to generated wrappers, and arbitrary Cargo scripts are not transparently projected. Use the chosen Cargo package where possible.
+
+## v0.10.1 native Rust engine
+
+[See the architecture and run lifecycle](docs/native-rust.md). The kernel selector or first nonblank source marker selects Native Rust. The standard Cargo path remains available for compatible exports through JSON checkpoints. Both use the normal Rust cell source and preserve the explicit distinction between a single run, a prerequisite run, and Run All.
+
+The native path projects the selected Cargo environment into a notebook-local scratch build. One toolchain and dependency build produce the private shared `__wb_env` Rust dylib and child bootstrap. Actual `rustc` compiles each selected cell module against that same environment. Type witnesses for earlier cells may be compiled but are not called during a selected-cell run. The execution wrapper checks and retrieves typed bindings from worker-owned storage. Editing a cell invalidates its outputs and downstream inputs without scheduling execution, and the worker publishes a new current result only when the selected cell succeeds.
+
+The child's dynamic loader invokes a narrow generated `extern "C"` entry with an opaque state pointer. This is entirely inside the child: the state contains owned `Any` values and type-checked access, and the live Rust values and device allocations never enter the frontend or supervisor. The same-generation runtime keeps loaded modules available so retained values have valid code and destructors. This does not make Rust's ABI stable between unrelated toolchains, support arbitrary shared libraries, or sandbox trusted notebook execution.
+
+The old Candle adapter is no longer an execution path. The replacement is not a claim of unrestricted cross-cell Rust: owning named values is the primary case, and cross-cell lifetime changes, moves, or closure types have experimental boundaries. Crate features and device constructors come from the user's project; Workbench does not install, choose, or emulate a GPU backend.
 
 ## Interface
 
@@ -25,9 +35,9 @@ The file remains the source of truth. The browser saves the outgoing draft when 
 
 The New File action starts in the parent of the active file when that folder is granted, or the first registered folder otherwise. A browser can consume Ctrl/⌘+N before dispatching the event. We do not request fullscreen/keyboard lock; Ctrl/⌘+Alt+N and the Files **＋** button call the same form.
 
-## v0.8 execution and diagnostics
+## Standard Cargo execution and diagnostics
 
-For a single Run, the engine compiles the requested Rust cell and the transitive inputs inferred for it. Items outside `main` are shared and still have to compile. Run All attempts a shared build for a clean notebook, then falls back to ordered isolated runs if that build fails so earlier cells can report results. Independent earlier and later cells do not need to type-check for a selected run. Cached producers may still be included for type-checking, without executing them again if their cached exports suffice. First consumption of an extra binding can require a producer rebuild/rerun.
+For a single Run in the standard kernel, the engine compiles the requested Rust cell and the transitive inputs inferred for it. Items outside `main` are shared and still have to compile. Run All attempts a shared build for a clean notebook, then falls back to ordered isolated runs if that build fails so earlier cells can report results. Independent earlier and later cells do not need to type-check for a selected run. Cached producers may still be included for type-checking, without executing them again if their cached exports suffice. First consumption of an extra binding can require a producer rebuild/rerun.
 
 Compiler span mapping translates generated wrapper locations back to original Rust notebook lines. Failures refer to the source cell when known, or the requested cell if shared code or Cargo has no cell location. Recognizable notebooks keep their cell boundaries through typical malformed statements and unmatched delimiters. Unclosed strings/comments or a damaged outer structure can obscure boundaries; use the full-source editor to fix those. Standalone validation is separate (for example `rustc notebook.rs` for a std-only notebook).
 

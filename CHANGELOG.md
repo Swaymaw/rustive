@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.1
+
+- Replace the Candle-only adapter with experimental Native Rust sessions. Rust compiles cells against one private dependency environment for the registered Cargo kernel; a dedicated child retains owned values without JSON checkpoints or producer replay.
+- Select Native Rust in Lab or opt in with a portable source comment. Original JSON snapshot kernels remain available. Candle is now an example Cargo dependency, not a Workbench build option.
+- Document type/lifetime boundaries, device setup through Cargo, and verified release scope.
+
+## 0.10.0
+
+- Opt into native, resident Candle tensors with a first-line notebook comment and an optional Workbench build feature. Unmarked Rust notebooks keep their previous engine.
+- Edit and rerun a consumer against a live tensor without automatically replaying producers. Stale or missing inputs require an explicit rerun, and reset discards the session.
+- Add CPU and optional Metal/CUDA device selection without silent CPU fallback. Keep GPU pointers and full tensor storage in the backend.
+- Document supported operations, Cargo compatibility, the execution lifecycle, and the distinction between verified CPU behavior and GPU hardware checks.
+
 ## 0.9.0
 
 - Add per-cell redo for unsaved input and saved history, with VS Code-style line editing keys.

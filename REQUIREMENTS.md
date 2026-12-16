@@ -1,5 +1,20 @@
 # Workbench Lab acceptance
 
+## v0.10.1 native Rust acceptance
+
+1. Store owned values in a dedicated notebook worker. Compile user Rust against the registered, shared dependency build without an operation allowlist, Candle-specific Workbench features, or serialization of native values.
+2. A selected run never executes producers implicitly. Editing a producer marks dependents stale. Explicit prerequisite execution is separate and reuses current inputs; restart discards the live session.
+3. Keep the existing JSON snapshot kernel selectable. Any generated C ABI entry remains private to the worker, and retrieving a native binding verifies its type.
+4. Verify normal Rust dependency inputs, the Candle example as ordinary Cargo source, and state reuse under consumer edits. Document tested platforms and limitations without implying arbitrary cross-cell move, closure or lifetime support.
+
+## Historical v0.10.0 additions
+
+1. An explicit marker selects a notebook-local resident Candle session. Existing Cargo/checkpoint behavior remains unchanged for unmarked notebooks and the default build.
+2. Run the matrix producer once, then repeatedly edit and run only the consumer. Verify numeric values and run counts, not just a shape or preview. Editing the producer must not cause hidden work or allow a stale result to pass as current. Explicitly rerunning the changed producer must change the first result from 20 to 32.
+3. Unknown operations and unavailable backends must fail with useful diagnostics, not fall back to CPU, execute unrelated Rust, or replay prerequisites. Keep the first adapter surface narrow and avoid cross-cell aliasing or mutation.
+4. Keep tensor storage under the selected device and across consumer edits. Only preview values and state metadata may leave Lab. Reset or device change must discard prior live bindings.
+5. Preserve normal Cargo compatibility for the example source, include an accessible architecture diagram, and separate tested CPU behavior from GPU hardware acceptance requirements.
+
 ## v0.9 additions
 
 - **Cell redo:** Cmd/Ctrl+Shift+Z and the cell menu redo within the same cell. Unsaved history is local to the draft; saved history survives reopening/reordering in the same session and rejects external changes. New edits clear only that cell’s redo. Standard line-editing actions have README shortcuts.

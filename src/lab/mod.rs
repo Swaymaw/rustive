@@ -22,6 +22,27 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 const LIMIT: usize = 7 * MAX_SOURCE;
 const MAX_SESSIONS: usize = 10;
 
+/// Reuse the Lab's Cargo projection for a one-off or interactive terminal session.
+pub(crate) fn cli_cargo_recipe(path: &Path, manifest: &Path, root: &Path) -> Result<PathBuf> {
+    let manifest = manifest
+        .canonicalize()
+        .map_err(|e| format!("Cannot open Cargo manifest: {e}"))?;
+    if manifest.file_name().and_then(|name| name.to_str()) != Some("Cargo.toml")
+        || !manifest.is_file()
+    {
+        return Err("Select a package Cargo.toml.".into());
+    }
+    let kernel = paths::Kernel {
+        id: "cli".into(),
+        manifest,
+        title: "CLI Cargo".into(),
+    };
+    let (_, recipe) = Recipes::new().recipe(&kernel, path, root)?;
+    let out = root.join("cli-kernel.json");
+    atomic(&out, recipe.to_string().as_bytes(), None)?;
+    Ok(out)
+}
+
 struct Runtime {
     generation: String,
     session: Session,
@@ -112,15 +133,17 @@ impl Lab {
         Ok(id)
     }
     fn session(&mut self, path: &Path, key: &str) -> Result<&mut Runtime> {
-        let (generation, cfg) = if key == "std" {
-            ("std".into(), None)
+        let native = key.starts_with("native:");
+        let base = key.strip_prefix("native:").unwrap_or(key);
+        let (generation, cfg) = if base == "std" {
+            (key.into(), None)
         } else {
             let kernel = self
                 .registry
                 .kernels
                 .iter()
-                .find(|k| k.id == key)
-                .ok_or("Register or select a kernel.")?;
+                .find(|k| k.id == base)
+                .ok_or("Register or select a Cargo kernel.")?;
             let (gen, cfg) = self.recipes.recipe(kernel, path, &self.temp.0)?;
             (gen, Some(cfg))
         };
@@ -144,7 +167,10 @@ impl Lab {
                     Ok(file)
                 })
                 .transpose()?;
-            let session = Session::new(path, recipe.as_deref());
+            let session = Session::new(path, recipe.as_deref()).map(|mut s| {
+                s.prefer_native(native);
+                s
+            });
             if let Some(file) = recipe {
                 let _ = fs::remove_file(file);
             }
@@ -273,9 +299,22 @@ impl Lab {
                 }
                 return Ok(answer);
             }
-            "open" | "save" | "run" | "run_all" | "reset" | "undo" | "add_cell" | "delete_cell"
-            | "move_cell" | "save_cell" | "save_markdown" | "undo_cell" | "redo_cell"
-            | "format" | "format_cell" => {}
+            "open"
+            | "save"
+            | "run"
+            | "run_all"
+            | "run_with_prerequisites"
+            | "reset"
+            | "undo"
+            | "add_cell"
+            | "delete_cell"
+            | "move_cell"
+            | "save_cell"
+            | "save_markdown"
+            | "undo_cell"
+            | "redo_cell"
+            | "format"
+            | "format_cell" => {}
             _ => return Err("Unknown Lab action.".into()),
         }
         let file = self.registry.resolve(&rel)?;
@@ -329,9 +368,10 @@ impl Lab {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| self.registry.default_kernel(&file));
-        let kernel = self.registry.kernels.iter().find(|k| k.id == key);
-        if key != "std" && kernel.is_none() {
-            return Err("The kernel is not registered.".into());
+        let base_key = key.strip_prefix("native:").unwrap_or(&key);
+        let kernel = self.registry.kernels.iter().find(|k| k.id == base_key);
+        if base_key != "std" && kernel.is_none() {
+            return Err("The Cargo kernel is not registered.".into());
         }
         let kernel_name = kernel.map_or("Standalone Rust".into(), |k| k.title.clone());
         let before = read(&file, MAX_SOURCE)?;
@@ -541,6 +581,17 @@ impl Lab {
                 .collect::<Vec<_>>()
         });
         let undo = self.history.label(&file).map(str::to_owned);
+        let native = key.starts_with("native:") || crate::native::marker(&source);
+        let key = if native && !key.starts_with("native:") {
+            format!("native:{key}")
+        } else {
+            key
+        };
+        let kernel_name = if native {
+            format!("Native Rust · {kernel_name}")
+        } else {
+            kernel_name
+        };
         let describe = |state: &mut Value| {
             state["undo"] = json!(undo);
             state["kernel"] = json!(key);
@@ -558,7 +609,8 @@ impl Lab {
                 return Ok(state);
             }
         };
-        let mut state=session.session.dispatch(json!({"action":match action.as_str(){"run"=>"run","run_all"=>"run_all","reset"=>"reset",_=>"state"},"cell":v["cell"],"expected_source":source}));
+        let command = json!({"action":match action.as_str(){"run"=>"run","run_all"=>"run_all","run_with_prerequisites"=>"run_with_prerequisites","reset"=>"reset",_=>"state"},"cell":v["cell"],"expected_source":source});
+        let mut state = session.session.dispatch(command);
         if hash(&read(&file, MAX_SOURCE)?) != revision {
             return Err("Source changed during this action. Reopen it.".into());
         }

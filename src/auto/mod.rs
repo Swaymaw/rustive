@@ -1,8 +1,10 @@
 mod diagnostics;
 mod kernel;
+mod native_plan;
+mod native_session;
 mod neighbors;
 mod plan;
-use crate::{failure, runner};
+use crate::{failure, native, runner};
 use plan::{GeneratedCell, Plan};
 use serde_json::{json, Value};
 use std::{
@@ -54,6 +56,8 @@ pub(crate) struct Session {
     logs: BTreeMap<usize, Value>,
     diagnostics: String,
     mapping: Vec<GeneratedCell>,
+    resident: native_session::State,
+    force_native: bool,
 }
 
 impl Session {
@@ -81,7 +85,13 @@ impl Session {
             logs: BTreeMap::new(),
             diagnostics: String::new(),
             mapping: Vec::new(),
+            resident: native_session::State::default(),
+            force_native: false,
         })
+    }
+
+    pub(crate) fn prefer_native(&mut self, enabled: bool) {
+        self.force_native = enabled;
     }
 
     fn cache_file(&self, i: usize) -> PathBuf {
@@ -98,6 +108,7 @@ impl Session {
         }
         for i in dirty {
             self.cache.remove(&i);
+            self.resident.invalidate(i);
             self.logs.remove(&i);
             let _ = fs::remove_file(self.cache_file(i));
         }
@@ -111,6 +122,10 @@ impl Session {
         if src.len() > 1024 * 1024 {
             return Err("Notebook exceeds 1 MiB".into());
         }
+        self.resident
+            .configure(self.force_native || native::marker(&src));
+        self.resident.check_worker();
+        let is_resident = self.resident.is_active();
         let same = self.plan.as_ref().is_some_and(|p| p.original == src);
         if same && self.linked.is_none() {
             return Ok(());
@@ -123,7 +138,9 @@ impl Session {
             .transpose()?;
         if same {
             if self.linked != linked {
-                self.invalidate(self.cache.keys().copied().collect());
+                let mut dirty = self.resident.current_cells();
+                dirty.extend(self.cache.keys().copied());
+                self.invalidate(dirty);
                 self.built = None;
                 self.diagnostics.clear();
             }
@@ -178,7 +195,7 @@ impl Session {
                         || shift.is_some_and(|j| *i >= j)
                         || plan.cells.get(*i).is_none_or(|new| {
                             old.code != new.code
-                                || old.exports != new.exports
+                                || (!is_resident && old.exports != new.exports)
                                 || old.inputs != new.inputs
                         })
                 })
@@ -310,6 +327,9 @@ impl Session {
         if cell.markdown.is_some() {
             return Err("Markdown cells are rendered, not executed.".into());
         }
+        if self.resident.is_active() {
+            return self.run_resident(target);
+        }
         let order = plan.order(target);
         self.invalidate(BTreeSet::from([target]));
         let planning_errors = self.planning_errors(&order);
@@ -333,6 +353,71 @@ impl Session {
         Ok(json!(self.execute(&order)))
     }
 
+    fn run_resident(&mut self, target: usize) -> Result<Value, String> {
+        self.invalidate(BTreeSet::from([target]));
+        let p = self.plan.as_ref().ok_or("Missing notebook")?;
+        let c = &p.cells[target];
+        if let Err(error) = native::validate_marker(&p.original) {
+            return Ok(json!(self.record_errors(
+                BTreeMap::from([(target, error)]),
+                "Check the Native Rust device marker."
+            )));
+        }
+        if let Some(error) = c.parse_error.clone() {
+            return Ok(json!(self.record_errors(
+                BTreeMap::from([(target, error)]),
+                "Cannot prepare native Rust cell."
+            )));
+        }
+        let kernel = self.kernel.as_ref();
+        let path = &self.path;
+        let setup = || match kernel {
+            Some(kernel) => kernel.native_project(),
+            None => Ok(kernel::NativeProject::standalone(
+                path.parent().unwrap_or(Path::new(".")),
+            )),
+        };
+        match self.resident.execute(target, p, path, setup) {
+            Ok((stdout, stderr)) => {
+                let output = json!({"stdout":clip(&stdout),"stderr":clip(&stderr),"error":null});
+                self.logs.insert(target, output.clone());
+                self.history.insert(
+                    target,
+                    (c.label.clone(), json!({"output":output,"values":null})),
+                );
+                Ok(json!([{"cell":target+1,"status":"ran"}]))
+            }
+            Err(error) => Ok(json!(self.record_errors(
+                BTreeMap::from([(target, format!("{error}\n"))]),
+                "Native Rust cell did not complete."
+            ))),
+        }
+    }
+
+    fn run_with_prerequisites(&mut self, target: usize) -> Result<Value, String> {
+        if !self.resident.is_active() {
+            return Err("This explicit action is for native Rust notebooks.".into());
+        }
+        let plan = self.plan.as_ref().ok_or("Missing notebook")?;
+        if plan.cells[target].markdown.is_some() {
+            return Err("Markdown cells are rendered, not executed.".into());
+        }
+        let mut activity = Vec::new();
+        for cell in plan.order(target) {
+            if cell != target && self.resident.is_current(cell) {
+                activity.push(json!({"cell":cell+1,"status":"reused"}));
+                continue;
+            }
+            let result = self.run_resident(cell)?;
+            let actions = result.as_array().ok_or("Missing cell activity")?;
+            activity.extend(actions.iter().cloned());
+            if actions.iter().any(|a| a["status"] == "failed") {
+                break;
+            }
+        }
+        Ok(json!(activity))
+    }
+
     fn run_all(&mut self) -> Result<Value, String> {
         let plan = self.plan.as_ref().ok_or("Missing notebook")?;
         let order = plan
@@ -345,7 +430,7 @@ impl Session {
             return Ok(json!([]));
         };
         self.invalidate(order.iter().copied().collect());
-        if self.planning_errors(&order).is_empty() {
+        if !self.resident.is_active() && self.planning_errors(&order).is_empty() {
             let (preferred, _) = self.schemas(&order);
             if self.build(&preferred, first).is_ok() {
                 return Ok(json!(self.execute(&order)));
@@ -464,19 +549,19 @@ impl Session {
             .flat_map(|plan| plan.cells.iter())
             .enumerate()
             .map(|(i, c)| {
-                let cached = self.cache.contains_key(&i);
+                let cached = self.cache.contains_key(&i) || self.resident.is_current(i);
                 let preview = self.preview(i);
                 let last = self.history.get(&i).filter(|(label,_)| label == &c.label).map(|(_,value)|value);
                 json!({"number":i+1,"label":c.label,"line":c.line,"code":c.code,
                 "deps":c.inputs.keys().map(|i|i+1).collect::<Vec<_>>(),"exports":c.exports,
                 "inputs":c.inputs.iter().map(|(i, names)|(i+1,names)).collect::<BTreeMap<_,_>>(),
                 "parse_error":c.parse_error,
-                "cached":cached,"values":preview,"output":self.logs.get(&i),
+                "cached":cached,"resident_stats":self.resident.is_active().then(||self.resident.metrics(i)),"values":preview,"output":self.logs.get(&i),
                 "last":last,"stale":!cached && last.is_some(),"edit_from":c.edit_from,"edit_to":c.edit_to,
                 "kind":if c.markdown.is_some(){"markdown"}else{"rust"},"markdown":c.markdown})
             })
             .collect();
-        json!({"cells":cells,"diagnostics":self.diagnostics})
+        json!({"cells":cells,"diagnostics":self.diagnostics,"resident":self.resident.description()})
     }
 
     pub(crate) fn dispatch(&mut self, cmd: Value) -> Value {
@@ -509,12 +594,14 @@ impl Session {
             Some("state") => Ok(Value::Null),
             Some("run") => self.run(i()?),
             Some("run_all") => self.run_all(),
+            Some("run_with_prerequisites") => self.run_with_prerequisites(i()?),
             Some("invalidate") => {
                 self.invalidate(BTreeSet::from([i()?]));
                 Ok(Value::Null)
             }
             Some("reset") => {
                 self.history.clear();
+                self.resident.reset();
                 self.invalidate((0..self.plan.as_ref().unwrap().cells.len()).collect());
                 Ok(Value::Null)
             }

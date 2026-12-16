@@ -14,6 +14,8 @@ cd "$tmp/outside"
 "$binary" lab --help
 printf 'fn main() {\n    // %%%% Install check\n    println!("ok");\n}\n' > install-check.rs
 "$binary" install-check.rs cells | grep 'Install check'
+printf 'fn main() {\n// %%%% Producer\nlet f = move |x:i32| x + 2;\n// %%%% Consumer\nprintln!("{}", f(18));\n}\n' > native-check.rs
+"$binary" native-check.rs --native run-all | grep -x '20'
 # Check embedded UI assets from the installed executable, outside its checkout.
 if command -v curl >/dev/null 2>&1; then
   "$binary" lab --state-dir "$tmp/state" --port 0 > "$tmp/server.log" 2>&1 &

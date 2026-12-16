@@ -161,7 +161,8 @@ function kernelMenu(tab) {
   const select=$("kernel"); select.replaceChildren();
   if (!tab?.rust) select.append(element("option","","Select a Rust file"));
   for (const k of (tab?.rust?kernels:[])) {
-    const option=element("option","",k.name); option.value=k.id; select.append(option);
+    const standard=element("option","",k.name); standard.value=k.id; select.append(standard);
+    const native=element("option","","Native Rust · "+k.name); native.value="native:"+k.id; select.append(native);
   }
   if (tab?.rust) select.value=tab.kernel;
   $("kernel-indicator").textContent = tab?.rust ? tab.kernel_name || "Local kernel" : "Local session";
@@ -379,11 +380,11 @@ async function commitDraft() {
 async function save() {
   await task("Saving source…",async()=>{await commitDraft();render();});
 }
-async function run(n) {
+async function run(n, prerequisites=false) {
   await task("Running cell "+number(n)+"…",async()=>{
     if (!(await commitDraft())) return;
     const tab=current();
-    receive(await api("run",{path:active,kernel:tab.kernel,revision:tab.revision,cell:n}));
+    receive(await api(prerequisites?"run_with_prerequisites":"run",{path:active,kernel:tab.kernel,revision:tab.revision,cell:n}));
   });
 }
 function addStrip(cell,where){
@@ -421,6 +422,9 @@ function renderCell(cell,tab) {
   if(!cell.undo)undoAction.dataset.inactive="true";
   if(!cell.redo)redoAction.dataset.inactive="true";
   options.append(undoAction,redoAction,button("Add cell below","",()=>cellMutation("add_cell",cell.number)),button("Delete cell","",()=>cellMutation("delete_cell",cell.number)));
+  if(tab.resident&&cell.kind==="rust"&&cell.deps.length) {
+    options.append(button("Run prerequisites and cell","",()=>{menu.open=false;run(cell.number,true);}));
+  }
   for(const ext of extensions.filter(x=>x.enabled)) {
     options.append(button(ext.name,"extension-item",()=>{menu.open=false;showExtension(ext,cell,tab);}));
   }

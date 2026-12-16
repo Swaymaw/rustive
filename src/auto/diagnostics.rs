@@ -67,9 +67,13 @@ pub fn compiler(
     for message in stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|v| v["reason"] == "compiler-message")
+        .filter(|v| v["reason"] == "compiler-message" || v["$message_type"] == "diagnostic")
     {
-        let diagnostic = &message["message"];
+        let diagnostic = if message["reason"] == "compiler-message" {
+            &message["message"]
+        } else {
+            &message
+        };
         if diagnostic["level"] != "error" {
             continue;
         }

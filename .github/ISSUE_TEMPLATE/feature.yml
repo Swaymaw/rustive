@@ -1,0 +1,12 @@
+name: Feature request
+description: Propose a notebook, UI, performance or extension improvement.
+body:
+  - type: textarea
+    attributes:
+      label: User workflow and problem
+      description: What are you trying to do, and where does Lab get in the way?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Proposed behavior and tradeoffs

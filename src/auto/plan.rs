@@ -506,6 +506,24 @@ pub struct GeneratedCell {
 }
 
 impl GeneratedCell {
+    pub(super) fn new(
+        cell: usize,
+        start: usize,
+        body: usize,
+        end: usize,
+        original: usize,
+        body_lines: usize,
+    ) -> Self {
+        Self {
+            cell,
+            start,
+            body,
+            end,
+            original,
+            body_lines,
+        }
+    }
+
     pub fn contains_body_line(&self, line: usize) -> bool {
         self.body <= line && line < self.body + self.body_lines
     }

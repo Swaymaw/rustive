@@ -1,3 +1,10 @@
 /target/
 /basics
 /basics.exe
+__pycache__/
+/examples/notebook
+/examples/notebook.exe
+/node_modules/
+/test-results/
+/playwright-report/
+/examples/neighbors/summary.txt

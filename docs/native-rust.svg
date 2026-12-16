@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="775" viewBox="0 0 1180 775" role="img" aria-labelledby="title description">
+  <title id="title">Workbench Lab: compiled Rust cells and live native bindings</title>
+  <desc id="description">The selected Rust cell compiles against a private Cargo environment shared with the notebook worker, then loads as a module in that process. A narrow C entry accepts an opaque state pointer within that process. Owned Rust values remain in type-checked slots. The frontend receives output or diagnostics. Producer edits invalidate dependent results without replay, and restarting discards the live session.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8" fill="none" stroke="#0b7969" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text {font-family: "DejaVu Sans", Arial, sans-serif; fill: #142833;}
+      .kicker {font-size: 14px; font-weight: 700; letter-spacing: 2px; fill:#176553;}
+      .title {font-size: 39px; font-weight: 700; letter-spacing: -1px;}
+      .sub {font-size: 17px; fill: #405860;}
+      .label {font-size: 12px; font-weight: 700; letter-spacing: 1.2px; fill:#176553;}
+      .card-title {font-size: 22px; font-weight: 700;}
+      .card-copy {font-size: 15px; fill: #38525c;}
+      .small {font-size: 13px; fill: #3d5861;}
+      .timeline {font-size: 13px; font-weight: 700; fill: #176553;}
+      .step-title {font-size: 16px; font-weight: 700;}
+      .step-copy {font-size: 13px; fill: #38525c;}
+      .code {font-family:"DejaVu Sans Mono", monospace; font-size:13px; fill:#1c594f;}
+      .white {fill:#fff;}
+      .pale {fill:#d0ebe1;}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1180" height="775" rx="26" fill="#f5f8f7"/>
+  <path d="M0 0H1154Q1180 0 1180 26V8H0Z" fill="#0b7969"/>
+  <text x="44" y="49" class="kicker">WORKBENCH LAB / KERNEL DESIGN</text>
+  <text x="44" y="99" class="title">Compile cells. Keep values live.</text>
+  <text x="45" y="134" class="sub">Normal Rust source, one Cargo environment, and a worker that owns the values.</text>
+
+  <rect x="44" y="176" width="275" height="226" rx="15" fill="#fff" stroke="#c7d9d4"/>
+  <text x="64" y="208" class="label">01 / NOTEBOOK</text>
+  <text x="64" y="242" class="card-title">Edit or Run cell</text>
+  <rect x="63" y="259" width="237" height="36" rx="6" fill="#eaf5f0"/>
+  <text x="73" y="282" class="code">// workbench: native</text>
+  <text x="64" y="322" class="card-copy">The source file still works</text>
+  <text x="64" y="345" class="card-copy">with ordinary Cargo. Choose</text>
+  <text x="64" y="368" class="card-copy">Native Rust for live bindings.</text>
+
+  <rect x="406" y="176" width="293" height="226" rx="15" fill="#fff" stroke="#c7d9d4"/>
+  <text x="427" y="208" class="label">02 / CARGO + RUSTC</text>
+  <text x="427" y="242" class="card-title">Compile selected cell</text>
+  <text x="427" y="277" class="card-copy">Reuse this notebook’s shared</text>
+  <text x="427" y="300" class="card-copy">Cargo dependency build.</text>
+  <text x="427" y="334" class="card-copy">Build a cell module.</text>
+  <text x="427" y="357" class="card-copy">Earlier bodies may be checked</text>
+  <text x="427" y="380" class="card-copy">but are never replayed.</text>
+
+  <rect x="786" y="176" width="350" height="226" rx="15" fill="#104b42"/>
+  <text x="808" y="208" class="label pale">03 / NOTEBOOK CHILD PROCESS</text>
+  <text x="808" y="242" class="card-title white">Live Rust state</text>
+  <text x="808" y="277" class="card-copy pale">Load the cell’s narrow C entry.</text>
+  <text x="808" y="302" class="card-copy pale">Retain owned, type-checked values.</text>
+  <rect x="808" y="327" width="54" height="29" rx="5" fill="#e9f7ef"/>
+  <rect x="871" y="327" width="63" height="29" rx="5" fill="#e9f7ef"/>
+  <rect x="943" y="327" width="69" height="29" rx="5" fill="#e9f7ef"/>
+  <text x="821" y="347" class="label">CPU</text>
+  <text x="881" y="347" class="label">METAL</text>
+  <text x="956" y="347" class="label">CUDA</text>
+  <text x="808" y="382" class="small pale">The state pointer never leaves this child.</text>
+
+  <path d="M330 275H395" stroke="#0b7969" stroke-width="2.4" fill="none" marker-end="url(#arrow)"/>
+  <text x="363" y="259" text-anchor="middle" class="small">cell</text>
+  <path d="M711 275H775" stroke="#0b7969" stroke-width="2.4" fill="none" marker-end="url(#arrow)"/>
+  <text x="743" y="259" text-anchor="middle" class="small">module</text>
+  <path d="M959 412V440H181V413" stroke="#0b7969" stroke-width="1.9" fill="none" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+  <rect x="388" y="428" width="340" height="24" rx="6" fill="#f5f8f7"/>
+  <text x="558" y="445" text-anchor="middle" class="small">Return status, display output or diagnostics</text>
+
+  <text x="45" y="502" class="kicker">WHAT HAPPENS WHEN YOU EDIT?</text>
+  <rect x="44" y="527" width="260" height="161" rx="13" fill="#fff" stroke="#c7d9d4"/>
+  <text x="63" y="555" class="timeline">1 / RUN</text>
+  <text x="63" y="585" class="step-title">Producer runs once</text>
+  <text x="63" y="613" class="step-copy">Worker owns the tensor.</text>
+  <text x="63" y="638" class="code">c[0,0] = 20</text>
+  <text x="63" y="665" class="step-copy">Consumer can rerun on it.</text>
+
+  <rect x="321" y="527" width="260" height="161" rx="13" fill="#fff" stroke="#d2c7a2"/>
+  <text x="340" y="555" class="timeline" style="fill:#785607">2 / EDIT PRODUCER</text>
+  <text x="340" y="585" class="step-title">Dependent is stale</text>
+  <text x="340" y="613" class="step-copy">The edit does not run the cell</text>
+  <text x="340" y="635" class="step-copy">or refresh its outputs.</text>
+  <text x="340" y="662" class="step-copy">Run the producer explicitly.</text>
+
+  <rect x="598" y="527" width="260" height="161" rx="13" fill="#fff" stroke="#c7d9d4"/>
+  <text x="617" y="555" class="timeline">3 / RERUN</text>
+  <text x="617" y="585" class="step-title">New value is published</text>
+  <text x="617" y="613" class="step-copy">With A + 1 before matmul:</text>
+  <text x="617" y="638" class="code">c[0,0] = 32</text>
+  <text x="617" y="665" class="step-copy">Run the consumer to see it.</text>
+
+  <rect x="875" y="527" width="261" height="161" rx="13" fill="#fff" stroke="#c7d9d4"/>
+  <text x="894" y="555" class="timeline">4 / RESET OR SWITCH</text>
+  <text x="894" y="585" class="step-title">Start a new session</text>
+  <text x="894" y="613" class="step-copy">Old live bindings no longer</text>
+  <text x="894" y="635" class="step-copy">resolve. Run the required</text>
+  <text x="894" y="657" class="step-copy">producer cells again.</text>
+
+  <path d="M45 723H1135" stroke="#cedfd8"/>
+  <text x="45" y="747" class="small">JSON snapshot kernels remain available for Rust exports that support checkpoint serialization.</text>
+</svg>
