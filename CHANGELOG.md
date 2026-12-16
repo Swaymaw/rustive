@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- Add per-cell redo for unsaved input and saved history, with VS Code-style line editing keys.
+- Let extensions declare installation and sign-in; Workbench hosts a common setup dialog.
+- Add in-app installation and GitHub device sign-in for the bundled Copilot extension.
+- Document cross-cell mutation limitations and next maintenance priorities.
+
 ## 0.8.0
 
 - Run a selected Rust cell without compiling unrelated cells; display diagnostics below the cell that caused them.

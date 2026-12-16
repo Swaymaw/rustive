@@ -1,13 +1,11 @@
-# v0.8 verification
+# v0.9 verification
 
-Commands for reproducing the Linux verification (Rust/Cargo 1.85.1, Node, headless Chromium):
+Reproduce the Linux checks with Rust/Cargo 1.85.1, Node and headless Chromium:
 
-- `cargo fmt --all --check` and `node --check lab_static/lab.js`.
-- `cargo test --locked`: parser/recovery, sibling-file resolution, cache reuse, isolated type/syntax errors, source line attribution, upstream runtime panic, Run All failure boundary, and original-source equivalence for a valid notebook.
-- `cargo build --locked && npm test`: API and Chromium tests, including keyboard append, Shift-click insert, independent saved-cell undo after switching/reordering/running, local compile errors, both new-file shortcuts, workspace scoping, Linux system Trash, Cargo kernels, and the offline Copilot mock.
-- `bash scripts/install-smoke.sh`: install outside the extracted source tree and check embedded assets using the installed executable; `cargo package --list --allow-dirty --locked` lists the source package contents without publishing.
-- Re-run the locked dependency versions through [OSV](https://osv.dev/). Dec 16, 2026: 86 locked dependency versions (Cargo and npm test tooling) checked. Updated `serde_json` to 1.0.157 in the binary and notebook worker recipes. The rescan returned no vulnerability-class matches and one informational [RustSec maintenance advisory for transitive `chrono`](https://rustsec.org/advisories/RUSTSEC-2026-0543). The current native Trash dependency uses it to write Linux deletion timestamps; do not remove those timestamps to silence the advisory. Prefer a newer Trash implementation after validating its higher Rust minimum and desktop restore flows.
+- `cargo fmt --all --check`, `node --check lab_static/lab.js`, and `node --check lab_static/editor.mjs`.
+- `cargo test --locked`: notebook parser and recovery, isolated type/syntax errors, cache behavior, cell-local runtime diagnostics, and setup parser guards.
+- `cargo build --locked && npm test`: includes both saved and unsaved cell redo, separate histories across reorder and file reopen, source revision conflicts, keyboard controls, extension installation/sign-in UI and activation/cancel state, and mock Copilot prompt review.
+- `bash scripts/install-smoke.sh` and `cargo package --list --allow-dirty --locked`: confirm the application and embedded editor assets load from a clean source install, without publishing.
+- On Dec 16, 2026, [OSV](https://osv.dev/) matched no vulnerability-class advisories in 94 locked Rust and browser test dependency versions. The existing informational [chrono maintenance notice](https://rustsec.org/advisories/RUSTSEC-2026-0543) remains; the current Trash dependency uses it for Linux deletion timestamps.
 
-Portability boundaries: no macOS/Windows runtime or hosted CI was executed here. Real Copilot authentication/inference was not tested. The mock verifies the review and forwarding contract, not connectivity or provider behavior. The page handles Cmd/Ctrl+N when the browser delivers it; the alternate chord and explicit Files button cover browser-reserved New Window. These checks do not make the local server a sandbox.
-
-The [v0.6 benchmark](benchmark.md) is a historical baseline, not a v0.8 performance result.
+The official Linux x64 Copilot release installed through the managed setup API, passed its pinned size and SHA-256 checks, and was exercised with `--version` and `login --help`. The macOS arm64 and Windows x64 archives also matched their pinned SHA-256 values and expected executable members; those binaries were not executed. Managed sign-in tests use a fake provider, not a live GitHub login. A real successful login requires the host’s secure credential store and an eligible account. macOS/Windows paths are declared, but hosted CI and native sign-in/Trash were not executed. The [v0.6 benchmark](benchmark.md) is historical; no v0.9 performance claim is made.

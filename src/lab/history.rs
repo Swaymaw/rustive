@@ -74,10 +74,36 @@ pub struct CellHistory {
     bytes: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CellDirection {
+    Undo,
+    Redo,
+}
+
+impl CellDirection {
+    fn opposite(self) -> Self {
+        match self {
+            Self::Undo => Self::Redo,
+            Self::Redo => Self::Undo,
+        }
+    }
+}
+
 struct CellEdit {
     id: u64,
-    before: String,
-    after: String,
+    direction: CellDirection,
+    restore: String,
+    expected: String,
+}
+
+// A structural append/move may add the line terminator needed before a
+// standalone marker. Treat that single terminator as layout, not a new edit.
+fn cell_revision(body: &str) -> String {
+    let logical = body
+        .strip_suffix("\r\n")
+        .or_else(|| body.strip_suffix('\n'))
+        .unwrap_or(body);
+    hash(logical.as_bytes())
 }
 
 impl CellHistory {
@@ -134,7 +160,8 @@ impl CellHistory {
                 }
                 ids.swap(i, to);
             }
-            ("save_cell" | "save_markdown" | "undo_cell", _) if count == ids.len() => {}
+            ("save_cell" | "save_markdown" | "undo_cell" | "redo_cell", _)
+                if count == ids.len() => {}
             _ => return None,
         }
         Some(ids)
@@ -143,37 +170,66 @@ impl CellHistory {
         if before == after {
             return;
         }
-        self.bytes += before.len();
-        self.edits.push_back(CellEdit {
-            id,
-            before: before.to_owned(),
-            after: hash(after.as_bytes()),
+        // Branching history belongs to this cell alone. Moving it or saving
+        // another cell cannot remove its redo stack.
+        self.edits.retain(|edit| {
+            let discard = edit.id == id && edit.direction == CellDirection::Redo;
+            if discard {
+                self.bytes -= edit.restore.len();
+            }
+            !discard
         });
+        self.push(CellEdit {
+            id,
+            direction: CellDirection::Undo,
+            restore: before.to_owned(),
+            expected: cell_revision(after),
+        });
+    }
+
+    fn push(&mut self, edit: CellEdit) {
+        self.bytes += edit.restore.len();
+        self.edits.push_back(edit);
         while self.bytes > 12 * 1024 * 1024 || self.edits.len() > 192 {
             let Some(old) = self.edits.pop_front() else {
                 break;
             };
-            self.bytes -= old.before.len();
+            self.bytes -= old.restore.len();
         }
     }
-    pub fn available(&self, id: u64, current: &str) -> bool {
-        self.find(id, current).is_some()
-    }
-    fn find(&self, id: u64, current: &str) -> Option<usize> {
-        let revision = hash(current.as_bytes());
-        self.edits
+
+    pub fn candidate(
+        &self,
+        id: u64,
+        current: &str,
+        direction: CellDirection,
+    ) -> Option<(usize, &str)> {
+        let index = self
+            .edits
             .iter()
-            .rposition(|e| e.id == id && e.after == revision)
+            .rposition(|edit| edit.id == id && edit.direction == direction)?;
+        let edit = &self.edits[index];
+        // Never jump over a mismatched stack tip to a similarly named/body
+        // cell or to a different historical branch.
+        (edit.expected == cell_revision(current)).then_some((index, edit.restore.as_str()))
     }
-    pub fn prior(&self, id: u64, current: &str) -> Option<(usize, &str)> {
-        let index = self.find(id, current)?;
-        Some((index, &self.edits[index].before))
+
+    pub fn complete(&mut self, index: usize, before: String, after: &str) {
+        // The caller may only commit a history action after the guarded file
+        // write has succeeded. Until then neither stack is touched.
+        let edit = self
+            .edits
+            .remove(index)
+            .expect("selected cell history entry");
+        self.bytes -= edit.restore.len();
+        self.push(CellEdit {
+            id: edit.id,
+            direction: edit.direction.opposite(),
+            restore: before,
+            expected: cell_revision(after),
+        });
     }
-    pub fn consume(&mut self, index: usize) {
-        if let Some(e) = self.edits.remove(index) {
-            self.bytes -= e.before.len();
-        }
-    }
+
     pub fn clear(&mut self, path: &Path) {
         self.layouts.retain(|(p, _, _)| p != path);
         // Edits use unique IDs and are bounded; no deleted ID can be reused.

@@ -1,6 +1,7 @@
 "use strict";
 import {element,rich,result,paintMarkdown,paint} from "/render.mjs";
 import "/menus.mjs";
+import {lineEdit} from "/editor.mjs";
 const $ = id => document.getElementById(id);
 const number = n => String(n).padStart(2,"0");
 const token = document.querySelector('meta[name="rnb-token"]').content;
@@ -16,6 +17,7 @@ const tabs = new Map();
 let active = null;
 let kernels = [];
 let busy = false;
+let tabMovesFocus = false;
 let draft = null;
 let mounts = [];
 let pathAction = "mount";
@@ -58,8 +60,11 @@ function updateControls() {
   $("add-cell").disabled=busy || !tab?.rust;
   $("undo").disabled=busy || !tab?.undo;
   $("new-file").disabled=busy || !mounts.some(m=>m.folder);
-  const local=document.querySelector("button[data-local-undo]");
-  if(local) local.disabled=busy||(!draft?.edits.length&&!tab?.cells?.find(c=>c.number===draft?.number)?.undo);
+  const entry=tab?.cells?.find(c=>c.number===draft?.number);
+  for(const direction of ["undo","redo"]){
+    const local=document.querySelector("button[data-local-"+direction+"]");
+    if(local)local.disabled=busy||!((direction==="undo"?draft?.edits:draft?.redos)?.length||entry?.[direction]&&draft?.value===draft?.original);
+  }
   $("run-all").disabled=busy || !tab?.rust;
   $("format-notebook").disabled=busy || !tab?.rust;
   $("restart").disabled=busy || !tab?.rust;
@@ -214,7 +219,7 @@ function openEditor(cell,full=false) {
   const md=cell?.kind==="markdown" || (!tab.rust && tab.markdown);
   const initial=cell?.kind==="markdown" ? (cell.markdown||"") : full ? tab.source.replaceAll("\r\n","\n") : editableText(cell,tab);
   draft={path:active,number:cell?.number,from:full?0:cell.edit_from,to:full?tab.source.length:cell.edit_to,
-    original:initial,value:initial,revision:tab.revision,full,md,markdownCell:cell?.kind==="markdown",edits:[]};
+    original:initial,value:initial,revision:tab.revision,full,md,markdownCell:cell?.kind==="markdown",edits:[],redos:[]};
   render();
   const edit=document.querySelector("textarea"); edit?.focus();
   edit?.setSelectionRange(0,0);
@@ -239,40 +244,88 @@ function editorNode() {
   };
   area.addEventListener("scroll",sync);
   highlight();
-  area.addEventListener("input",()=>{
-    if(draft.value!==area.value){
-      draft.edits.push(draft.value);
-      if(draft.edits.length>100)draft.edits.shift();
-      draft.value=area.value;
-    }
+  const snapshot=()=>({value:draft.value,a:area.selectionStart,b:area.selectionEnd});
+  let beforeInput=null;
+  area.addEventListener("beforeinput",()=>{beforeInput=snapshot();});
+  function refreshEdit(){
     highlight();
-    updateCellUndo();
+    updateCellHistory();
     document.querySelectorAll(".cell[data-number]").forEach(el=>{
-      const mark=el.querySelector(".stale-mark");
-      mark.hidden=!(el.dataset.stale==="true" || affected(Number(el.dataset.number)));
+      el.querySelector(".stale-mark").hidden=!(el.dataset.stale==="true"||affected(Number(el.dataset.number)));
     });
-    status("Unsaved edit · * result is not current");
-  });
-  function updateCellUndo(){
-    if(undoEditor)undoEditor.disabled=busy||(!draft.edits.length&&!cell?.undo);
   }
-  function undoHere(){
-    if(draft.edits.length){
-      area.value=draft.value=draft.edits.pop();
-      highlight();
-      document.querySelectorAll(".cell[data-number]").forEach(el=>{
-        el.querySelector(".stale-mark").hidden=!(el.dataset.stale==="true"||affected(Number(el.dataset.number)));
-      });
-      status(draft.value===draft.original?"Edit reverted":"Undid cell input");
-      updateCellUndo();
+  const remember=(stack,state)=>{
+    stack.push(state);
+    while(stack.length>1&&(stack.length>100||stack.reduce((n,item)=>n+item.value.length,0)>2*1024*1024))stack.shift();
+  };
+  function changed(previous){
+    if(draft.value!==area.value){
+      remember(draft.edits,previous||snapshot());
+      draft.redos.length=0;draft.value=area.value;
+    }
+    refreshEdit();
+    status(draft.value===draft.original?"Edit reverted":"Unsaved edit · * result is not current");
+  }
+  area.addEventListener("input",()=>{changed(beforeInput);beforeInput=null;});
+  function editLines(action){
+    const initial=snapshot();
+    const edit=lineEdit(initial.value,initial.a,initial.b,action);
+    area.value=edit.value;area.setSelectionRange(edit.a,edit.b);
+    changed(initial);
+  }
+  function updateCellHistory(){
+    if(undoEditor)undoEditor.disabled=busy||(!draft.edits.length&&!cell?.undo);
+    if(redoEditor)redoEditor.disabled=busy||(!draft.redos.length&&!(draft.value===draft.original&&cell?.redo));
+  }
+  function historyHere(redo=false){
+    const [from,to]=redo?[draft.redos,draft.edits]:[draft.edits,draft.redos];
+    if(from.length){
+      remember(to,snapshot());
+      const state=from.pop();
+      area.value=draft.value=state.value;
+      area.setSelectionRange(state.a,state.b);
+      refreshEdit();
+      status(draft.value===draft.original?"Edit reverted":redo?"Redid cell input":"Undid cell input");
       area.focus();
-    } else if(cell?.undo) {
-      void undoCell(cell,true);
+    } else if(cell?.[redo?"redo":"undo"]&&draft.value===draft.original) {
+      void cellHistory(cell,redo,true);
     }
   }
   area.addEventListener("keydown",e=>{
-    if(cell&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&e.key.toLowerCase()==="z"){
-      e.preventDefault();e.stopPropagation();undoHere();return;
+    if(e.isComposing||busy)return;
+    const key=e.key.toLowerCase(), mod=e.ctrlKey||e.metaKey;
+    if(cell&&mod&&!e.altKey&&(key==="z"||(!e.shiftKey&&key==="y"))){
+      e.preventDefault();e.stopPropagation();historyHere(e.shiftKey||key==="y");return;
+    }
+    const isRust=current()?.rust&&!draft.md;
+    if(isRust&&e.ctrlKey&&!e.metaKey&&!e.altKey&&key==="m"){
+      e.preventDefault();
+      tabMovesFocus=!tabMovesFocus;
+      status(tabMovesFocus?"Tab moves focus":"Tab indents Rust code");
+      return;
+    }
+    if(isRust&&e.shiftKey&&((e.altKey&&!mod&&key==="f")||(e.ctrlKey&&!e.metaKey&&!e.altKey&&key==="i"))){
+      e.preventDefault();void formatDraft();return;
+    }
+    if(mod&&!e.altKey&&!e.shiftKey&&(e.code==="Slash"||key==="/")&&isRust){
+      e.preventDefault();editLines("comment");return;
+    }
+    if(mod&&e.shiftKey&&!e.altKey&&key==="k"){
+      e.preventDefault();editLines("delete");return;
+    }
+    if(!mod&&e.shiftKey&&e.altKey&&["ArrowDown","ArrowUp"].includes(e.key)){
+      e.preventDefault();editLines(e.key==="ArrowDown"?"duplicate-down":"duplicate-up");return;
+    }
+    if(isRust&&((e.key==="Tab"&&!tabMovesFocus)||mod&&!e.altKey&&["[","]"].includes(key))){
+      e.preventDefault();
+      if(e.shiftKey||key==="[")editLines("outdent");
+      else if(area.selectionStart!==area.selectionEnd||key==="]")editLines("indent");
+      else{
+        const initial=snapshot();
+        area.setRangeText("    ",initial.a,initial.b,"end");
+        changed(initial);
+      }
+      return;
     }
     if (e.key==="Escape") { e.preventDefault(); draft=null; render(); return; }
     if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="s") { e.preventDefault(); save(); }
@@ -280,24 +333,24 @@ function editorNode() {
     if ((e.ctrlKey||e.metaKey)&&e.key==="Enter"&&draft.number) {
       e.preventDefault(); if(draft.markdownCell)save();else run(draft.number);
     }
-    if(e.key==="Tab"&&!e.shiftKey&&current()?.rust&&!draft.md){
-      e.preventDefault();area.setRangeText("    ",area.selectionStart,area.selectionEnd,"end");area.dispatchEvent(new Event("input"));
-    }
     if(e.key==="Enter"&&!e.shiftKey&&!e.metaKey&&!e.ctrlKey&&current()?.rust&&!draft.md){
       const currentLine=area.value.slice(0,area.selectionStart).split("\n").at(-1);
       const indent=currentLine.match(/^\s*/)[0]+(currentLine.trimEnd().endsWith("{")?"    ":"");
-      e.preventDefault();area.setRangeText("\n"+indent,area.selectionStart,area.selectionEnd,"end");area.dispatchEvent(new Event("input"));
+      e.preventDefault();const initial=snapshot();area.setRangeText("\n"+indent,initial.a,initial.b,"end");changed(initial);
     }
   });
   const controls=element("div","editor-controls");
   controls.append(element("span","hint",draft.number?"Shift+Enter: run and advance":"Ctrl/⌘ S: save"),
     button("Cancel","",()=>{draft=null;render();}));
-  const undoEditor=cell?button("Undo cell","",undoHere):null;
+  const undoEditor=cell?button("Undo cell","",()=>historyHere()):null;
+  const redoEditor=cell?button("Redo cell","",()=>historyHere(true)):null;
   if(undoEditor){
     undoEditor.dataset.localUndo="true";
+    redoEditor.dataset.localRedo="true";
     undoEditor.setAttribute("aria-label","Undo edit in "+cell.label);
-    controls.append(undoEditor);
-    updateCellUndo();
+    redoEditor.setAttribute("aria-label","Redo edit in "+cell.label);
+    controls.append(undoEditor,redoEditor);
+    updateCellHistory();
   }
   if(current()?.rust&&!draft.md)controls.append(button("rustfmt","",()=>formatDraft()));
   controls.append(button("Save","control-save",save));
@@ -305,7 +358,7 @@ function editorNode() {
   if(draft.md){
     const tools=element("div","md-tools");
     const insert=(before,after,sample)=>{area.focus();const a=area.selectionStart,b=area.selectionEnd,chosen=area.value.slice(a,b)||sample;
-      area.setRangeText(before+chosen+after,a,b,"end");area.dispatchEvent(new Event("input"));};
+      const initial=snapshot();area.setRangeText(before+chosen+after,a,b,"end");changed(initial);};
     tools.append(button("Heading","",()=>insert("## ","","Heading")),button("Bold","",()=>insert("**","**","text")),
       button("Code","",()=>insert("```rust\n","\n```","code")),button("List","",()=>insert("- ","","item")));
     const split=element("div","md-split");split.append(box,mdPreview);wrap.append(tools,split,controls);
@@ -363,9 +416,11 @@ function renderCell(cell,tab) {
   const actions=element("div","cell-actions"), menu=element("details","cell-menu"), summary=element("summary","","⋯");
   summary.setAttribute("aria-label","Cell actions for "+cell.label);
   const options=element("div");
-  const undoAction=button("Undo cell edit","",()=>undoCell(cell));
+  const undoAction=button("Undo cell edit","",()=>cellHistory(cell));
+  const redoAction=button("Redo cell edit","",()=>cellHistory(cell,true));
   if(!cell.undo)undoAction.dataset.inactive="true";
-  options.append(undoAction,button("Add cell below","",()=>cellMutation("add_cell",cell.number)),button("Delete cell","",()=>cellMutation("delete_cell",cell.number)));
+  if(!cell.redo)redoAction.dataset.inactive="true";
+  options.append(undoAction,redoAction,button("Add cell below","",()=>cellMutation("add_cell",cell.number)),button("Delete cell","",()=>cellMutation("delete_cell",cell.number)));
   for(const ext of extensions.filter(x=>x.enabled)) {
     options.append(button(ext.name,"extension-item",()=>{menu.open=false;showExtension(ext,cell,tab);}));
   }
@@ -454,11 +509,12 @@ document.addEventListener("keydown",e=>{
   }
   const cell=e.target.closest?.(".cell");
   if(e.shiftKey&&e.key==="Enter"&&cell&&!e.target.matches("textarea")){e.preventDefault();advance(Number(cell.dataset.number),false);}
-  if(mod&&e.key.toLowerCase()==="z"&&!e.shiftKey&&!e.target.matches("textarea,input,[contenteditable]")){
+  if(mod&&!e.altKey&&(e.key.toLowerCase()==="z"||(!e.shiftKey&&e.key.toLowerCase()==="y"))&&!e.target.matches("textarea,input,[contenteditable]")){
+    const redo=e.shiftKey||e.key.toLowerCase()==="y";
     if(cell){
       const entry=current()?.cells?.find(c=>c.number===Number(cell.dataset.number));
-      if(entry?.undo){e.preventDefault();void undoCell(entry);}
-    } else if(current()?.undo){e.preventDefault();void undo();}
+      if(entry?.[redo?"redo":"undo"]){e.preventDefault();void cellHistory(entry,redo);}
+    } else if(!redo&&current()?.undo){e.preventDefault();void undo();}
   }
 });
 $("format-notebook").addEventListener("click",()=>{document.querySelector(".menu").open=false;cellMutation("format");});
@@ -478,7 +534,11 @@ async function formatDraft(){
     const tab=current();
     const response=await api(draft.full?"format":"format_cell",{path:active,kernel:tab.kernel,revision:tab.revision,source:draft.value,preview:true});
     if(typeof response.formatted!=="string")throw new Error(response.error||"Rustfmt did not return formatted source.");
-    if(draft.value!==response.formatted) draft.edits.push(draft.value);
+    if(draft.value!==response.formatted){
+      const area=document.querySelector("#cells textarea");
+      draft.edits.push({value:draft.value,a:area?.selectionStart||0,b:area?.selectionEnd||0});
+      draft.redos.length=0;
+    }
     draft.value=response.formatted; render();
     status("Formatted · Save to write the change");
     document.querySelector("textarea")?.focus();
@@ -543,18 +603,22 @@ async function runAll(){
     if(state.ok&&Array.isArray(state.activity)&&!state.activity.length)status("No Rust cells to run.");
   });
 }
-async function undoCell(cell,edit=false){
-  if(!cell.undo)return;
-  await task("Undoing cell edit…",async()=>{
+async function cellHistory(cell,redo=false,edit=false){
+  if(!cell[redo?"redo":"undo"])return;
+  if(draft?.number===cell.number&&draft.value!==draft.original){
+    status("Finish the unsaved edit before changing saved history");
+    return;
+  }
+  await task(redo?"Redoing cell edit…":"Undoing cell edit…",async()=>{
     if(!(await commitDraft()))return;
     const tab=current();
     const target=tab.cells?.find(c=>c.id===cell.id);
     if(!target)throw new Error("That cell no longer exists.");
-    const state=await api("undo_cell",{path:active,kernel:tab.kernel,revision:tab.revision,cell:target.number});
+    const state=await api(redo?"redo_cell":"undo_cell",{path:active,kernel:tab.kernel,revision:tab.revision,cell:target.number});
     receive(state);
     if(state.ok){
       if(edit)openEditor(state.cells.find(c=>c.id===cell.id));
-      status("Undid edit in "+cell.label);
+      status((redo?"Redid edit in ":"Undid edit in ")+cell.label);
     }
   });
   if(edit)document.querySelector("#cells textarea")?.focus();
@@ -765,21 +829,160 @@ async function copyPath(path){
   }catch(err){error(err.message);}
 }
 $("close-copy-dialog").addEventListener("click",()=>$("copy-dialog").close());
+let connection=null;
+let connectionTimer;
 function extensionControls(){
   const list=$("extension-list");list.replaceChildren();
   for(const ext of extensions){
+    const wrap=element("div","extension-row");
     const row=element("label","extension-toggle"),check=element("input");
     check.type="checkbox";check.dataset.id=ext.id;check.checked=!!switches[ext.id];
     const meta=element("span");meta.append(element("strong","",ext.name),element("small","",ext.description));
-    row.append(check,meta);list.append(row);
+    row.append(check,meta);wrap.append(row);
+    if(ext.setup){
+      const connect=button("Set up","",()=>showConnection(ext));
+      connect.type="button";
+      connect.setAttribute("aria-label","Set up "+ext.name);
+      wrap.append(connect);
+    }
+    list.append(wrap);
   }
 }
+const pendingSetup = phase => ["installing","waiting","checking"].includes(phase);
+const cleanSetup = () => {clearTimeout(connectionTimer);connection=null;};
+function setupError(message){
+  $("setup-error").hidden=!message;$("setup-error").textContent=message||"";
+}
+async function showConnection(ext) {
+  if(connection)return;
+  const state={ext,phase:"checking",proceed:false,cancelled:false,live:false};
+  connection=state;
+  $("setup-title").textContent="Connect "+ext.name;
+  $("setup-description").textContent="Workbench manages setup locally. Sign in only on the provider’s own page. Workbench never asks for your password or token.";
+  $("setup-status").textContent="Checking setup…";
+  $("start-setup").hidden=true;$("retry-setup-login").hidden=true;$("cancel-setup").hidden=true;$("setup-verification").hidden=true;
+  $("setup-code").value="";$("setup-provider").removeAttribute("href");
+  setupError("");$("setup-dialog").showModal();
+  await exchangeSetup(state,"status");
+}
+function showSetupState(state,data){
+  const phase=state.phase=data.phase;
+  const active=pendingSetup(phase);
+  state.retry=data.installed===true?"login":data.install_source?"install":"status";
+  if(phase==="not_installed"&&Number.isFinite(data.download_bytes)){
+    $("setup-description").textContent="Workbench will download and verify the extension’s helper ("+
+      Math.ceil(data.download_bytes/(1024*1024))+" MiB). Enter your password only on the provider’s own sign-in page.";
+  }
+  $("setup-status").textContent=data.message||({
+    checking:"Checking setup…",not_installed:"This extension needs a local helper.",
+    installing:"Downloading and verifying the extension helper…",
+    needs_login:"Your extension is installed and ready to sign in.",
+    waiting:"Waiting for sign-in…",ready:"Connected. You can use this extension in a notebook.",
+    failed:"Setup did not complete.",unsupported:"Automatic setup is not available on this host."
+  }[phase]||"");
+  $("cancel-setup").hidden=!active;
+  $("retry-setup-login").hidden=phase!=="ready";
+  const start=$("start-setup");
+  start.hidden=!["not_installed","needs_login","failed","ready"].includes(phase);
+  start.textContent=phase==="not_installed"?"Install and sign in":phase==="needs_login"?"Sign in":phase==="failed"?(state.retry==="login"?"Retry sign-in":state.retry==="install"?"Retry install and sign in":"Check again"):"Done";
+  const url=$("setup-provider");
+  let link;
+  try {const address=new URL(data.url);if(address.protocol==="https:"&&!address.username&&!address.password)link=address.href;}catch{}
+  if(link){url.href=link;}
+  else url.removeAttribute("href");
+  $("setup-code").value=typeof data.code==="string"?data.code:"";
+  $("setup-verification").hidden=!(link&&$("setup-code").value);
+}
+async function exchangeSetup(state,operation){
+  if(state!==connection||state.cancelled)return;
+  clearTimeout(connectionTimer);
+  try{
+    const data=await api("extension_setup",{id:state.ext.id,operation,confirm:operation==="install"||operation==="login"});
+    if(state!==connection||state.cancelled)return;
+    showSetupState(state,data);
+    setupError("");
+    if(state.proceed&&data.phase==="needs_login"&&operation!=="login"){
+      state.proceed=false;
+      await exchangeSetup(state,"login");
+    } else if(pendingSetup(data.phase)){
+      connectionTimer=setTimeout(()=>void exchangeSetup(state,"status"),1100);
+    } else if(data.phase==="ready"&&state.live){
+      await activateSetup(state);
+    }
+  }catch(e){
+    if(state!==connection||state.cancelled)return;
+    setupError(e.message);
+    showSetupState(state,{phase:"failed"});
+  }
+}
+async function activateSetup(state){
+  if(switches[state.ext.id])return;
+  const saved=await api("extension_enable",{id:state.ext.id});
+  if(state!==connection||state.cancelled)return;
+  switches=saved.theme.extensions||{};extensions=saved.extensions||extensions;
+  const checkbox=[...$("extension-list").querySelectorAll("input")].find(box=>box.dataset.id===state.ext.id);
+  if(checkbox)checkbox.checked=true;
+  // Keep notebook actions current so the extension can be used immediately.
+  if(!draft)render();
+}
+$("start-setup").addEventListener("click",async()=>{
+  const state=connection;
+  if(!state)return;
+  if(state.phase==="ready"){
+    try{await activateSetup(state);$("setup-dialog").close();}
+    catch(e){setupError(e.message);}
+    return;
+  }
+  const operation=state.phase==="not_installed"?"install":state.phase==="needs_login"?"login":state.phase==="failed"?state.retry:"status";
+  state.proceed=operation==="install";state.live=operation!=="status";
+  showSetupState(state,{phase:operation==="install"?"installing":"checking"});
+  await exchangeSetup(state,operation);
+});
+$("retry-setup-login").addEventListener("click",()=>{
+  if(!connection||connection.phase!=="ready")return;
+  const state=connection;
+  state.live=true;state.proceed=false;
+  showSetupState(state,{phase:"checking"});
+  void exchangeSetup(state,"login");
+});
+async function cancelSetup(){
+  const state=connection;
+  if(!state||state.cancelled)return;
+  state.cancelled=true;clearTimeout(connectionTimer);
+  $("cancel-setup").disabled=true;
+  try{
+    await api("extension_setup",{id:state.ext.id,operation:"cancel"});
+    $("setup-dialog").close();
+  }catch(e){
+    state.cancelled=false;
+    setupError(e.message);
+    $("cancel-setup").disabled=false;
+  }
+}
+function closeConnection(){
+  if(connection&&(pendingSetup(connection.phase)||connection.live&&connection.phase==="needs_login"))void cancelSetup();
+  else $("setup-dialog").close();
+}
+$("cancel-setup").addEventListener("click",cancelSetup);
+$("close-setup").addEventListener("click",closeConnection);
+$("setup-dialog").addEventListener("cancel",e=>{e.preventDefault();closeConnection();});
+$("setup-dialog").addEventListener("close",()=>{
+  cleanSetup();
+  $("cancel-setup").disabled=false;
+  $("setup-code").value="";$("setup-provider").removeAttribute("href");
+});
+$("copy-setup-code").addEventListener("click",async()=>{
+  try{await navigator.clipboard.writeText($("setup-code").value);$("setup-status").textContent="Code copied. Waiting for sign-in…";}
+  catch{$("setup-code").focus();$("setup-code").select();}
+});
+$("setup-from-extension").addEventListener("click",()=>{if(extensionChoice?.setup)void showConnection(extensionChoice);});
 function extensionStage(message){
   const node=$("extension-error");node.hidden=!message;node.textContent=message||"";
 }
 let extensionUpstream=[];
 function showExtension(ext,cell,tab){
   extensionChoice=ext;extensionTicket=null;
+  $("setup-from-extension").hidden=!ext.setup;
   const rustCopilot=ext.id==="copilot"&&cell.kind==="rust";
   const editing=draft?.path===active&&draft.number===cell.number;
   const selected=editing?draft.value:cell.kind==="markdown"?cell.markdown:editableText(cell,tab);
@@ -796,7 +999,8 @@ function showExtension(ext,cell,tab){
   include.disabled=false;
   $("extension-title").textContent=ext.name;
   $("extension-info").textContent=ext.external
-    ?"Only the prompt you review and send is passed to GitHub Copilot. Upstream source is optional; cached values and output are not included."
+    ?"Only the prompt you review and send is passed to "+ext.name+". Cached values and output are not included."
+      +(rustCopilot?" Upstream source is optional.":"")
       +(rustCopilot&&unsaved?" Dependency information reflects the last save.":"")
     :ext.command?"This trusted local extension starts an OS process. It is not sandboxed.":"This template runs locally without a process or network.";
   $("extension-input").value=rustCopilot
@@ -835,7 +1039,7 @@ $("preview-extension").addEventListener("click",()=>task("Reviewing extension in
   try{
     const res=await api("extension_preview",{id:extensionChoice.id,input:$("extension-input").value,question:$("extension-question").value});
     extensionTicket=res.ticket;$("extension-preview").textContent=res.preview;$("extension-preview").hidden=false;
-    $("run-extension").textContent=res.external?"Send reviewed prompt to GitHub":"Run reviewed prompt";
+    $("run-extension").textContent=res.external?(extensionChoice.id==="copilot"?"Send reviewed prompt to GitHub":"Send reviewed prompt"):"Run reviewed prompt";
     delete $("run-extension").dataset.inactive;
     extensionStage("");status("Review the exact input before running");
   }catch(e){extensionStage(e.message);}

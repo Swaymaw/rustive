@@ -2,13 +2,100 @@
   "version": 1,
   "id": "copilot",
   "name": "GitHub Copilot",
-  "description": "Ask Copilot about a Rust cell and optional upstream context. The approved prompt is sent to GitHub.",
+  "description": "Connect to GitHub Copilot, then ask about a Rust cell and optional upstream context. Only the reviewed prompt is submitted.",
   "runner": {
-    "kind": "command",
-    "program": "copilot",
-    "args": ["--available-tools=ask_user", "--no-ask-user", "--deny-tool=read,write,shell,url,memory",
-      "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--disable-client-telemetry",
-      "--no-experimental", "--no-custom-instructions", "--no-auto-update", "--sync-session=off",
-      "--no-color", "--silent", "-p", "{prompt}"]
+    "kind": "managed_command",
+    "args": [
+      "--available-tools=ask_user",
+      "--no-ask-user",
+      "--deny-tool=read,write,shell,url,memory",
+      "--disable-builtin-mcps",
+      "--disable-mcp-server=computer-use",
+      "--disable-client-telemetry",
+      "--no-experimental",
+      "--no-custom-instructions",
+      "--no-auto-update",
+      "--sync-session=off",
+      "--no-color",
+      "--silent",
+      "-p",
+      "{prompt}"
+    ]
+  },
+  "developer_override_env": "RNB_COPILOT_BIN",
+  "setup": {
+    "install": {
+      "version": "v1.0.127",
+      "artifacts": {
+        "macos-aarch64": {
+          "url": "https://github.com/github/copilot-cli/releases/download/v1.0.127/copilot-darwin-arm64.tar.gz",
+          "bytes": 164127552,
+          "sha256": "5d01215b726bb229f5ae2963837024a2a965b05adb100d139d9ff762b22627e1",
+          "entry": "copilot"
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/github/copilot-cli/releases/download/v1.0.127/copilot-darwin-x64.tar.gz",
+          "bytes": 172189639,
+          "sha256": "30b9bede5c914aebee37e7c2ca213dc85026b60234fab60be1ff63341c5b058b",
+          "entry": "copilot"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/github/copilot-cli/releases/download/v1.0.127/copilot-linux-arm64.tar.gz",
+          "bytes": 172872069,
+          "sha256": "ea3888daf6943926314b7ea8f95bfd7eea0a71b2d584390d75c5673ce328936a",
+          "entry": "copilot"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/github/copilot-cli/releases/download/v1.0.127/copilot-linux-x64.tar.gz",
+          "bytes": 178952734,
+          "sha256": "45b89ba5c4ccb245998b6fd389598772dbf2bb74438de1100602bac64dd1b797",
+          "entry": "copilot"
+        },
+        "linux-aarch64-musl": {
+          "url": "https://github.com/github/copilot-cli/releases/download/v1.0.127/copilot-linuxmusl-arm64.tar.gz",
+          "bytes": 166864045,
+          "sha256": "0baf01405e630a2fc07c924696c09d6ef18d5a28a621473f50471b7ec93829ed",
+          "entry": "copilot"
+        },
+        "linux-x86_64-musl": {
+          "url": "https://github.com/github/copilot-cli/releases/download/v1.0.127/copilot-linuxmusl-x64.tar.gz",
+          "bytes": 181629192,
+          "sha256": "84362cfe159e503e0fc7c74d5ceacc7d2df00aae058597ef011d9a85b4e41ef7",
+          "entry": "copilot"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/github/copilot-cli/releases/download/v1.0.127/copilot-win32-arm64.zip",
+          "bytes": 155332741,
+          "sha256": "4adf62256a93eb8e483d4a3398c6b198ef949092040c90467b73834267a25f15",
+          "entry": "copilot.exe"
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/github/copilot-cli/releases/download/v1.0.127/copilot-win32-x64.zip",
+          "bytes": 152321131,
+          "sha256": "f69c2f743bb9ae99e8b7b6fc6af4d756c0067c96160119264fe4b037598e9355",
+          "entry": "copilot.exe"
+        }
+      }
+    },
+    "login": {
+      "args": [
+        "login",
+        "--device-code"
+      ],
+      "url": "https://github.com/login/device",
+      "code_prefix": "Enter one-time code:",
+      "code_prefix_alternates": [
+        "and enter code ",
+        "enter code: "
+      ],
+      "success_marker": "Signed in successfully",
+      "success_alternates": [
+        "Successfully authenticated",
+        "Authentication successful",
+        "Authenticated as",
+        "Logged in as"
+      ],
+      "profile_env": "COPILOT_HOME"
+    }
   }
 }

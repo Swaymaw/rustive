@@ -189,3 +189,10 @@ dialog::backdrop{background:#0006}
 #extension-dialog textarea,#copy-value{border:1px solid var(--line);border-radius:var(--radius);margin:.25rem 0 .65rem}
 #copy-value{width:100%;padding:.5rem;color:var(--ink);background:var(--code)}
 #extension-preview,#extension-output{background:var(--code);padding:.7rem;border-radius:var(--radius);margin-top:.7rem;max-height:270px;overflow:auto}
+
+.extension-row{display:flex;align-items:center;gap:12px;justify-content:space-between}
+.extension-row .extension-toggle{flex:1}
+.extension-row>button{white-space:nowrap}
+.setup-code-row{display:flex;gap:8px;align-items:center;margin:.5rem 0}
+.setup-code-row input{font-family:monospace;min-width:0;width:12em;letter-spacing:.12em}
+.setup-provider{color:var(--ink);text-decoration:underline;font-weight:600}

@@ -1,4 +1,4 @@
-# Workbench Lab v0.8
+# Workbench Lab v0.9
 
 A local, Rust-powered browser notebook for ordinary Rust source files. Workbench is a single installable Rust application; Python and Node are not runtime requirements.
 
@@ -18,7 +18,7 @@ Open **http://127.0.0.1:8765**. If `workbench-lab` isn't on your PATH, add Cargo
 | **Shift+Enter / Shift-click Run** | Shift+Enter saves, runs and advances; it appends a cell at the end. Shift-click Run always inserts a fresh cell below after success. A failure stays on the current cell. Markdown saves/renders and advances without executing. |
 | **Ctrl/⌘+Enter** | Run the current Rust cell without advancing. |
 | **Run all** | Run Rust cells in source order, stopping at the first failure. The error appears below the cell that produced it. |
-| **Undo a cell** | Press Ctrl/⌘+Z in that cell or use its **⋯ → Undo cell edit** command. Saved history follows the cell, even after running, moving it or editing another cell. The notebook toolbar Undo still works on whole-notebook actions. Undo does not reverse filesystem or other execution side effects. |
+| **Undo / redo a cell** | Use Ctrl/⌘+Z and Ctrl/⌘+Shift+Z in the editor (Ctrl+Y also redoes), or the cell’s **⋯** menu. Unsaved edits are handled first. Saved history follows the cell across save, run, reorder, and reopening in the same Lab session. Saving a new edit clears redo only for that cell. Notebook toolbar Undo is separate. Neither history reverses execution side effects. |
 | **New file** | Ctrl/⌘+N opens the name prompt if the browser delivers the shortcut. If it opens a browser window instead, use Ctrl/⌘+Alt+N or **＋** next to Files. |
 | **Open Path / Register Cargo kernel** | Choose files, folders or package manifests independently. |
 | **Copy path / Delete…** | Copy the absolute path. Delete asks for confirmation and uses the host OS Trash or Recycle Bin. Restore using the OS. Lab Trash is only for old entries or the existing compatibility API. If native Trash rejects an operation, Lab reports it and does not perform a permanent delete. |
@@ -26,11 +26,28 @@ Open **http://127.0.0.1:8765**. If `workbench-lab` isn't on your PATH, add Cargo
 
 The terminal uses the same notebook engine: `workbench-lab path/to/notebook.rs cells`, `workbench-lab path/to/notebook.rs run 2`, or `workbench-lab path/to/notebook.rs run-all`. The retired separate prefix-replay and explicit-function DAG implementations aren't included. Compatible earlier ZIPs remain available separately.
 
+## Editor shortcuts
+
+These commands act on the current line or selected lines, as in [VS Code](https://code.visualstudio.com/docs/reference/default-keybindings). The browser can reserve some keys; use the editor’s buttons or cell menu when a shortcut does not reach Lab.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl/⌘+Z`, `Ctrl/⌘+Shift+Z` (or `Ctrl+Y`) | Undo / redo in this cell |
+| `Ctrl/⌘+S` | Save the current edit |
+| `Ctrl/⌘+/` | Toggle `//` comments in Rust |
+| `Tab` / `Shift+Tab`; `Ctrl/⌘+]` / `Ctrl/⌘+[` | Indent or outdent Rust |
+| `Ctrl+M` (`Ctrl+Shift+M` also works) | Switch Tab between indenting and moving focus |
+| `Alt/Option+Shift+↑/↓` | Duplicate selected lines above or below |
+| `Ctrl/⌘+Shift+K` | Delete the selected lines |
+| `Alt/Option+Shift+F` or `Ctrl+Shift+I` | Preview rustfmt on the current Rust edit |
+| `Escape` | Cancel the current edit |
+| `Shift+Enter`, `Ctrl/⌘+Enter` | Run and advance, or run in place |
+
 ## Work with neighboring files
 
 Try `workbench-lab lab examples/neighbors`, then open **notebook.rs** and use **Run all**. It imports `support/summary.rs`, reads `measurements.txt` and writes `summary.txt` beside the notebook. The working directory for notebook code is the notebook's parent. Supported file-backed top-level modules stay linked to their original file; a Rust helper change makes cached outputs stale. Changes to runtime data are deliberate: rerun the loading cell.
 
-For Rust-only use, a valid notebook works directly with `rustc`. Lab compiles the selected cell and its inferred dependencies, plus items shared outside `main`. Unrelated broken cells do not block that run. Use a whole-file `rustc` or Cargo check when you want to verify the standalone program. This version keeps Cargo as the route for modules outside the notebook directory or complex workspaces. Compile-time includes should use Cargo or an explicit, well-defined path; see [design.md](design.md).
+For Rust-only use, a valid notebook works directly with `rustc`. Lab compiles the selected cell and its inferred dependencies, plus items shared outside `main`. Unrelated broken cells do not block that run. To update a binding from another cell, rebind it (for example `let score = score + 2;`) rather than mutating it in place, which can leave later cells reading the earlier value. Use a whole-file `rustc` or Cargo check when you want to verify the standalone program. This version keeps Cargo as the route for modules outside the notebook directory or complex workspaces. Compile-time includes should use Cargo or an explicit, well-defined path; see [design.md](design.md).
 
 ## Markdown and extensions
 
@@ -44,7 +61,9 @@ New Markdown is plain Rust line comments, so the source stays tidy:
 
 A text line that would look like another delimiter uses `//|`. Older block-style Markdown is readable and migrates when edited. Rustfmt does not re-indent the stored prose.
 
-Try the offline extension with `workbench-lab lab examples/neighbors --extensions-dir examples/extensions`, then enable **Local outline** in Settings and use a cell's **⋯** menu. Copilot uses the same extension interface. It is disabled by default and uses the official, separately installed and authenticated GitHub Copilot CLI. You review the exact prompt and choose **Send reviewed prompt to GitHub**; results are suggestions, never automatic edits. Live authenticated Copilot was not tested. See [EXTENSIONS.md](EXTENSIONS.md).
+Try the offline extension with `workbench-lab lab examples/neighbors --extensions-dir examples/extensions`, then enable **Local outline** in Settings and use a cell's **⋯** menu. Copilot uses the same extension interface. It is disabled by default. In **Settings → Extensions → GitHub Copilot**, choose **Set up → Install and sign in**. Workbench installs the extension’s pinned official CLI locally on supported hosts, then shows a one-time code and a link to GitHub. Complete [GitHub’s device sign-in](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) there. Workbench does not collect your password or token. No separate manual CLI setup is required on supported hosts. Your GitHub.com account and organization policies still determine access. The host needs its normal secure credential store; Workbench does not fall back to plaintext credentials on a headless machine.
+
+To use Copilot, open it from a cell’s **⋯** menu, review the exact prompt and choose **Send reviewed prompt to GitHub**. Dependency source is optional, and outputs are suggestions, never automatic edits. Live authenticated Copilot was not tested. See [EXTENSIONS.md](EXTENSIONS.md) for the contribution schema and platform details.
 
 ## Checks and contribution
 

@@ -1,4 +1,5 @@
 //! Explicitly trusted v1 manifests and a preview/approve/run boundary.
+mod setup;
 use super::paths::{entropy, read_text, Result};
 use crate::{failure, runner};
 use serde::Deserialize;
@@ -22,19 +23,21 @@ struct Manifest {
     name: String,
     description: String,
     runner: Adapter,
+    setup: Option<setup::SetupSpec>,
+    developer_override_env: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Adapter {
     Template { template: String },
     Command { program: String, args: Vec<String> },
+    ManagedCommand { args: Vec<String> },
 }
 enum Resolved {
     Template(String),
     Command {
-        program: PathBuf,
+        program: Option<PathBuf>,
         args: Vec<String>,
-        copilot: bool,
     },
 }
 struct Extension {
@@ -62,13 +65,15 @@ pub fn valid_id(s: &str) -> bool {
 pub struct Extensions {
     installed: BTreeMap<String, Extension>,
     pending: VecDeque<Approval>,
+    setup: setup::Manager,
 }
 
 impl Extensions {
-    pub fn load(dirs: &[PathBuf]) -> Result<Self> {
+    pub fn load(dirs: &[PathBuf], state: &Path) -> Result<Self> {
         let mut registry = Self {
             installed: BTreeMap::new(),
             pending: VecDeque::new(),
+            setup: setup::Manager::new(state)?,
         };
         registry.add(COPILOT, None)?;
         for root in dirs {
@@ -118,52 +123,84 @@ impl Extensions {
         if self.installed.contains_key(&m.id) {
             return Err(format!("Duplicate extension ID: {}", m.id));
         }
+        if let Some(spec) = &m.setup {
+            spec.validate()?;
+        }
+        if m.developer_override_env.as_ref().is_some_and(|key| {
+            folder.is_some()
+                || !key.starts_with("RNB_")
+                || key.len() > 48
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        }) {
+            return Err(
+                "A developer executable override is allowed only on bundled manifests.".into(),
+            );
+        }
+        let args_ok = |args: &[String]| {
+            args.len() <= 32
+                && args
+                    .iter()
+                    .all(|arg| arg.len() <= 300 && !arg.contains('\0'))
+        };
         let handler = match &m.runner {
             Adapter::Template { template } => {
-                if template.len() > 8000 {
-                    return Err("Extension template is too long.".into());
+                if m.setup.is_some() || template.len() > 8000 {
+                    return Err("Templates cannot install a provider or exceed 8,000 bytes.".into());
                 }
                 Resolved::Template(template.clone())
             }
             Adapter::Command { program, args } => {
-                if args.len() > 32 || args.iter().any(|a| a.len() > 300 || a.contains('\0')) {
-                    return Err("Invalid extension command arguments.".into());
+                if !args_ok(args) || m.setup.as_ref().is_some_and(|s| s.install.is_some()) {
+                    return Err("Invalid local extension command configuration.".into());
                 }
-                let copilot = folder.is_none() && m.id == "copilot";
-                let program = if copilot {
-                    PathBuf::from("copilot")
-                } else {
-                    let folder = folder
-                        .ok_or("A command extension needs a trusted folder.")?
-                        .canonicalize()
-                        .map_err(|e| e.to_string())?;
-                    let rel = Path::new(program);
-                    if rel.is_absolute() {
-                        return Err(
-                            "An extension executable must be relative to its manifest directory."
-                                .into(),
-                        );
-                    }
-                    let target = folder
-                        .join(rel)
-                        .canonicalize()
-                        .map_err(|e| format!("Extension executable: {e}"))?;
-                    if !target.is_file() || !target.starts_with(&folder) {
-                        return Err(
-                            "An extension executable must be a regular file inside its folder."
-                                .into(),
-                        );
-                    }
-                    target
-                };
+                let folder = folder
+                    .ok_or("A command extension needs a trusted folder.")?
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?;
+                let rel = Path::new(program);
+                if rel.is_absolute() {
+                    return Err(
+                        "An extension executable must be relative to its manifest directory."
+                            .into(),
+                    );
+                }
+                let target = folder
+                    .join(rel)
+                    .canonicalize()
+                    .map_err(|e| format!("Extension executable: {e}"))?;
+                if !target.is_file() || !target.starts_with(&folder) {
+                    return Err(
+                        "An extension executable must be a regular file inside its folder.".into(),
+                    );
+                }
                 Resolved::Command {
-                    program,
+                    program: Some(target),
                     args: args.clone(),
-                    copilot,
+                }
+            }
+            Adapter::ManagedCommand { args } => {
+                if !args_ok(args) || !m.setup.as_ref().is_some_and(|s| s.install.is_some()) {
+                    return Err(
+                        "Managed extensions require a pinned installer and valid CLI arguments."
+                            .into(),
+                    );
+                }
+                Resolved::Command {
+                    program: None,
+                    args: args.clone(),
                 }
             }
         };
-        let external = matches!(handler, Resolved::Command { copilot: true, .. });
+        let external = m.setup.is_some();
+        if external
+            && !matches!(&handler, Resolved::Command { args, .. } if args.iter().filter(|a| a.as_str() == "{prompt}").count() == 1 && !args.iter().any(|a| matches!(a.as_str(),"{input}"|"{question}")))
+        {
+            return Err(
+                "Provider commands must transmit only one reviewed prompt argument.".into(),
+            );
+        }
         self.installed.insert(
             m.id.clone(),
             Extension {
@@ -182,10 +219,53 @@ impl Extensions {
                 json!({
                     "id":ext.info.id,"name":ext.info.name,"description":ext.info.description,
                     "enabled":theme["extensions"][&ext.info.id]==true,"external":ext.external,
-                    "command":matches!(ext.handler,Resolved::Command{..})
+                    "command":matches!(ext.handler,Resolved::Command{..}),"setup":ext.info.setup.is_some(),
+                    "ready":self.is_ready(ext)
                 })
             })
             .collect()
+    }
+
+    fn developer_executable(ext: &Extension) -> Option<PathBuf> {
+        ext.info
+            .developer_override_env
+            .as_deref()
+            .and_then(std::env::var_os)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file())
+    }
+
+    fn executable(&self, ext: &Extension) -> Option<PathBuf> {
+        Self::developer_executable(ext).or_else(|| match &ext.handler {
+            Resolved::Command {
+                program: Some(p), ..
+            } => Some(p.clone()),
+            Resolved::Command { program: None, .. } => self
+                .setup
+                .executable(&ext.info.id, ext.info.setup.as_ref()?),
+            Resolved::Template(_) => None,
+        })
+    }
+
+    fn is_ready(&self, ext: &Extension) -> bool {
+        ext.info.setup.is_none()
+            || Self::developer_executable(ext).is_some()
+            || (self.executable(ext).is_some() && self.setup.connected(&ext.info.id))
+    }
+
+    pub fn setup(&mut self, request: &Value, _theme: &Value) -> Result<Value> {
+        let id = request["id"].as_str().ok_or("Select an extension.")?;
+        let ext = self.installed.get(id).ok_or("Unknown extension.")?;
+        let spec = ext
+            .info
+            .setup
+            .as_ref()
+            .ok_or("This extension does not require setup.")?;
+        let executable = self.executable(ext);
+        if request["operation"] == "status" && Self::developer_executable(ext).is_some() {
+            return Ok(json!({"ok":true,"id":id,"phase":"ready","installed":true}));
+        }
+        self.setup.setup(id, spec, executable, request)
     }
 
     pub fn revoke(&mut self) {
@@ -292,36 +372,19 @@ impl Extensions {
             Resolved::Template(template) => template
                 .replace("{{question}}", &a.question)
                 .replace("{{input}}", &a.input),
-            Resolved::Command {
-                program,
-                args,
-                copilot,
-            } => {
+            Resolved::Command { args, .. } => {
+                if !self.is_ready(ext) {
+                    return Err("Connect this provider in Settings before sending a prompt.".into());
+                }
+                let launched = self
+                    .executable(ext)
+                    .ok_or("The extension executable is not available.")?;
                 let scratch = runner::Scratch::new().map_err(|e| e.to_string())?;
-                let launched = if *copilot {
-                    std::env::var_os("RNB_COPILOT_BIN")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| program.clone())
-                } else {
-                    program.clone()
-                };
                 let mut command = Command::new(launched);
-                command.current_dir(&scratch.0).env_clear();
-                for key in [
-                    "PATH",
-                    "HOME",
-                    "USERPROFILE",
-                    "APPDATA",
-                    "LOCALAPPDATA",
-                    "XDG_CONFIG_HOME",
-                    "TMPDIR",
-                    "TMP",
-                    "TEMP",
-                    "SYSTEMROOT",
-                ] {
-                    if let Some(value) = std::env::var_os(key) {
-                        command.env(key, value);
-                    }
+                command.current_dir(&scratch.0);
+                setup::process_env(&mut command);
+                if let Some(spec) = &ext.info.setup {
+                    self.setup.patch_env(&mut command, &ext.info.id, spec);
                 }
                 for arg in args {
                     match arg.as_str() {
@@ -340,7 +403,7 @@ impl Extensions {
                     }
                 }
                 let run=runner::capture(command,&scratch.0,Duration::from_secs(75))
-                    .map_err(|e|format!("Could not start {}: {e}. For Copilot, install and authenticate the official CLI first.",ext.info.name))?;
+                    .map_err(|e|format!("Could not start {}: {e}. Check the extension configuration in Settings.",ext.info.name))?;
                 if !run.success() {
                     return Err(format!(
                         "{} did not complete ({}): {}",

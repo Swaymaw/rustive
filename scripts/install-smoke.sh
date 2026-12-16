@@ -31,4 +31,6 @@ if command -v curl >/dev/null 2>&1; then
   grep -F "class=\"version-tag\">$version<" "$tmp/page.html"
   curl -fsS "$origin/render.mjs" > "$tmp/render.mjs"
   grep 'export function paint' "$tmp/render.mjs"
+  curl -fsS "$origin/editor.mjs" > "$tmp/editor.mjs"
+  grep 'export function lineEdit' "$tmp/editor.mjs"
 fi

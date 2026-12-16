@@ -1,4 +1,13 @@
-# Workbench Lab v0.8 acceptance
+# Workbench Lab acceptance
+
+## v0.9 additions
+
+- **Cell redo:** Cmd/Ctrl+Shift+Z and the cell menu redo within the same cell. Unsaved history is local to the draft; saved history survives reopening/reordering in the same session and rejects external changes. New edits clear only that cell’s redo. Standard line-editing actions have README shortcuts.
+- **Extension-owned setup:** An extension can declare a managed install and sign-in protocol. Workbench provides one reusable Settings flow with consent, status, optional verification link/code, cancellation and activation. Install and sign-in never send a cell, ask for a password/token, or run at startup.
+- **Managed Copilot:** Fetch and verify the pinned official native helper on supported hosts. Launch documented device sign-in directly from Lab, require the provider’s secure credential store, and leave account approval to GitHub. Notebook prompts still require their own review.
+- **Roadmap:** Record cross-cell mutation semantics, extension lifecycle and test gaps, editor accessibility and performance follow-up.
+
+## Retained v0.8 behavior
 
 1. **Run and continue.** Shift-clicking Run executes the selected Rust cell, then creates and focuses a new Rust cell directly below it. Shift+Enter runs and advances to the existing next cell, or appends and focuses a fresh cell at the end. Markdown saves and renders without code execution. A failed run never creates a cell.
 2. **Undo where you are editing.** Each cell has an independent, bounded history of saved changes that follows it when reordered and survives focus changes, saves, runs and reopening during the same Lab session. Undo in an editor reverts unsaved input first; the cell menu explicitly undoes the last saved edit to that cell. Never overwrite an external revision. Keep notebook-level Undo separate for layout actions.

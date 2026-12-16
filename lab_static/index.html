@@ -65,9 +65,23 @@
     </form>
   </dialog>
   <dialog id="trash-dialog" aria-labelledby="trash-title"><header class="dialog-head"><h2 id="trash-title">Trash</h2><button id="close-trash" aria-label="Close Trash">×</button></header><div id="trash-list"></div></dialog>
+  <dialog id="setup-dialog" aria-labelledby="setup-title">
+    <header class="dialog-head"><h2 id="setup-title">Extension setup</h2><button id="close-setup" type="button" aria-label="Close setup">×</button></header>
+    <p id="setup-description"></p>
+    <p id="setup-status" role="status" aria-live="polite"></p>
+    <section id="setup-verification" hidden>
+      <label for="setup-code">One-time code</label>
+      <div class="setup-code-row"><input id="setup-code" readonly autocomplete="off"><button id="copy-setup-code" type="button">Copy code</button></div>
+      <p>Open the provider’s sign-in page, enter the code, and approve access. Return here when you’re done.</p>
+      <a id="setup-provider" class="setup-provider" target="_blank" rel="noopener noreferrer">Open sign-in page ↗</a>
+    </section>
+    <p id="setup-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button id="retry-setup-login" type="button" hidden>Sign in again</button><button id="cancel-setup" type="button" hidden>Cancel setup</button><button id="start-setup" type="button" hidden>Connect</button></div>
+  </dialog>
   <dialog id="extension-dialog" aria-labelledby="extension-title">
     <header class="dialog-head"><h2 id="extension-title">Extension</h2><button id="close-extension" type="button" aria-label="Close extension">×</button></header>
     <p id="extension-info"></p>
+    <button id="setup-from-extension" type="button" hidden>Manage connection</button>
     <label for="extension-question">Question</label>
     <textarea id="extension-question" rows="2" spellcheck="false">Explain this cell and suggest one improvement.</textarea>
     <label for="extension-input">Cell context (edit or remove anything sensitive)</label>

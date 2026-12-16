@@ -64,6 +64,7 @@ impl Lab {
         if !theme_file.exists() {
             theme::store(&theme_file, theme.clone())?;
         }
+        let extensions = extensions::Extensions::load(extension_dirs, &state)?;
         Ok(Self {
             registry,
             recipes: Recipes::new(),
@@ -72,7 +73,7 @@ impl Lab {
             sessions: BTreeMap::new(),
             order: VecDeque::new(),
             theme,
-            extensions: extensions::Extensions::load(extension_dirs)?,
+            extensions,
             text_edit,
             history: history::History::default(),
             cell_history: history::CellHistory::default(),
@@ -222,6 +223,23 @@ impl Lab {
                     json!({"ok":true,"theme":self.theme,"extensions":self.extensions.list(&self.theme)}),
                 );
             }
+            "extension_setup" => return self.extensions.setup(&v, &self.theme),
+            "extension_enable" => {
+                let id = flag(&v, "id")?;
+                let status = self
+                    .extensions
+                    .setup(&json!({"id":id,"operation":"status"}), &self.theme)?;
+                if status["phase"] != "ready" {
+                    return Err("Finish connecting the extension before enabling it.".into());
+                }
+                let mut config = self.theme.clone();
+                config["extensions"][&id] = json!(true);
+                self.theme = theme::store(&self.state.join("theme.json"), config)?;
+                self.extensions.revoke();
+                return Ok(
+                    json!({"ok":true,"theme":self.theme,"extensions":self.extensions.list(&self.theme)}),
+                );
+            }
             "extension_preview" => return self.extensions.preview(&v, &self.theme),
             "extension_run" => return self.extensions.run(&v, &self.theme),
             "copy_path" => {
@@ -256,8 +274,8 @@ impl Lab {
                 return Ok(answer);
             }
             "open" | "save" | "run" | "run_all" | "reset" | "undo" | "add_cell" | "delete_cell"
-            | "move_cell" | "save_cell" | "save_markdown" | "undo_cell" | "format"
-            | "format_cell" => {}
+            | "move_cell" | "save_cell" | "save_markdown" | "undo_cell" | "redo_cell"
+            | "format" | "format_cell" => {}
             _ => return Err("Unknown Lab action.".into()),
         }
         let file = self.registry.resolve(&rel)?;
@@ -339,7 +357,8 @@ impl Lab {
             .and_then(|n| n.checked_sub(1))
             .and_then(|n| usize::try_from(n).ok());
         let selected = position.and_then(|i| prior_layout.as_ref()?.cells.get(i));
-        let mut consumed = None;
+        use history::CellDirection;
+        let mut replayed = None;
         let mut write = false;
         match action.as_str() {
             "save" => {
@@ -362,18 +381,45 @@ impl Lab {
                 source.replace_range(start..cell.end, &replacement);
                 write = true;
             }
-            "undo_cell" => {
+            "undo_cell" | "redo_cell" => {
                 let cell = selected.ok_or("Cell does not exist.")?;
+                let direction = if action == "undo_cell" {
+                    CellDirection::Undo
+                } else {
+                    CellDirection::Redo
+                };
                 let id = prior_ids
                     .as_ref()
                     .and_then(|ids| ids.get(position?))
                     .ok_or("Cell does not exist.")?;
-                let (index, prior) = self
+                let span = cell.body_start(&source)..cell.end;
+                let (index, replacement) = self
                     .cell_history
-                    .prior(*id, &source[cell.body_start(&source)..cell.end])
-                    .ok_or("No saved edit for this cell to undo.")?;
-                source.replace_range(cell.body_start(&source)..cell.end, prior);
-                consumed = Some(index);
+                    .candidate(*id, &source[span.clone()], direction)
+                    .ok_or(if direction == CellDirection::Undo {
+                        "No saved edit for this cell to undo."
+                    } else {
+                        "No saved edit for this cell to redo."
+                    })?;
+                replayed = Some((index, source[span.clone()].to_owned()));
+                // An old last cell may have shared a line with the closing
+                // brace. If it has since moved or a new cell follows it, its
+                // restored body needs a newline before the next delimiter.
+                if !replacement.is_empty()
+                    && !replacement.ends_with('\n')
+                    && selected.is_some_and(|slot| {
+                        prior_layout.as_ref().is_some_and(|layout| {
+                            layout
+                                .cells
+                                .last()
+                                .is_some_and(|last| last.start != slot.start)
+                        })
+                    })
+                {
+                    source.replace_range(span, &format!("{replacement}\n"));
+                } else {
+                    source.replace_range(span, replacement);
+                }
                 write = true;
             }
             "add_cell" | "delete_cell" | "move_cell" | "save_markdown" => {
@@ -406,7 +452,10 @@ impl Lab {
             if next_layout.as_ref().is_some_and(|n| n.cells.len() > 128) {
                 return Err("At most 128 cells are supported.".into());
             }
-            if matches!(action.as_str(), "save_cell" | "save_markdown" | "undo_cell") {
+            let localized_body = if matches!(
+                action.as_str(),
+                "save_cell" | "save_markdown" | "undo_cell" | "redo_cell"
+            ) {
                 let prior = std::str::from_utf8(&before).map_err(|e| e.to_string())?;
                 let selected = selected.ok_or("Cell does not exist.")?;
                 let next = next_layout
@@ -422,10 +471,17 @@ impl Lab {
                 {
                     return Err("Keep cell delimiters intact; use Edit source to change notebook structure.".into());
                 }
-            }
+                Some(&source[next.body_start(&source)..next.end])
+            } else {
+                None
+            };
             atomic(&file, source.as_bytes(), Some(&before))?;
-            if let Some(index) = consumed {
-                self.cell_history.consume(index);
+            if let Some((index, body_before)) = replayed {
+                self.cell_history.complete(
+                    index,
+                    body_before,
+                    localized_body.expect("guarded cell history"),
+                );
             }
             let label = match action.as_str() {
                 "add_cell" => "add cell",
@@ -434,6 +490,7 @@ impl Lab {
                 "save_markdown" => "Markdown edit",
                 "format" => "format",
                 "undo_cell" => "cell undo",
+                "redo_cell" => "cell redo",
                 _ => "source edit",
             };
             self.history
@@ -470,10 +527,15 @@ impl Lab {
                 .into_iter()
                 .zip(&layout.cells)
                 .map(|(id, slot)| {
+                    let current = &source[slot.body_start(&source)..slot.end];
                     (
                         id,
                         self.cell_history
-                            .available(id, &source[slot.body_start(&source)..slot.end]),
+                            .candidate(id, current, CellDirection::Undo)
+                            .is_some(),
+                        self.cell_history
+                            .candidate(id, current, CellDirection::Redo)
+                            .is_some(),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -505,7 +567,7 @@ impl Lab {
         }
         if let Some(cells) = state["cells"].as_array_mut() {
             for c in cells.iter_mut() {
-                if let Some(&(id, undo)) = c["number"]
+                if let Some(&(id, undo, redo)) = c["number"]
                     .as_u64()
                     .and_then(|n| n.checked_sub(1))
                     .and_then(|n| usize::try_from(n).ok())
@@ -513,6 +575,7 @@ impl Lab {
                 {
                     c["id"] = json!(id);
                     c["undo"] = json!(undo);
+                    c["redo"] = json!(redo);
                 }
                 if !c["cached"].as_bool().unwrap_or_default() && c["last"].is_null() {
                     if let Some(old) = c["number"]
@@ -762,6 +825,12 @@ pub fn serve(args: Vec<OsString>) -> Result<()> {
                     200,
                     "text/javascript; charset=utf-8",
                     include_str!("../../lab_static/lab.js").into(),
+                ),
+                "/editor.mjs" => respond(
+                    req,
+                    200,
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../lab_static/editor.mjs").into(),
                 ),
                 "/render.mjs" => respond(
                     req,
