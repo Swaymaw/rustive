@@ -105,6 +105,8 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     await page.getByRole("button",{name:"Edit text",exact:true}).click();
     await page.getByLabel("Markdown source",{exact:true}).fill("## Notes\n\n**Markdown**");
     await page.getByRole("button",{name:"Save",exact:true}).click();
+    // The draft preview shows formatted Markdown before the save completes.
+    await text("#status","Saved");
     await text(".rich strong","Markdown");
     assert.match(fs.readFileSync(path.join(notebooks,"notes.md"),"utf8"),/\*\*Markdown\*\*/);
     await page.locator("#tree button[data-path]").filter({hasText:"notebooks"}).click();

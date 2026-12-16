@@ -94,9 +94,9 @@ Ok(())
 });
 
 test("Cargo kernel owns an opaque type from an ordinary aliased path dependency",async t=>{
-  const book=await fixture(t,"book.rs",`use crate_alias::Counter;
-fn main() {
+  const book=await fixture(t,"book.rs",`fn main() {
 // %% Create
+use crate_alias::Counter;
 let mut counter = Counter::new(11);
 // %% Read
 println!("{}", counter.next());
@@ -169,4 +169,60 @@ println!("{}", f(7));
   await page.getByRole("button",{name:"Run prerequisites and cell",exact:true}).click();
   await page.locator('.cell[data-number="2"] .outputs').getByText("12",{exact:true}).waitFor({timeout:10000});
   assert.doesNotMatch(fs.readFileSync(path.join(root,"plain.rs"),"utf8"),/workbench:/);
+});
+
+test("normal browser cells edit and share inline Rust declarations",async t=>{
+  const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"playwright-core");
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"wb-inline-ui-"));
+  const root=path.join(tmp,"notebooks");
+  fs.mkdirSync(root);
+  const file=path.join(root,"inline.rs");
+  const defs=`use std::path::PathBuf;
+struct Config(PathBuf);
+impl Config {
+    fn label(&self) -> String { format!("first:{}", self.0.display()) }
+}`;
+  fs.writeFileSync(file,`fn main() {
+// %% Define
+${defs}
+// %% Create
+let config = Config(PathBuf::from("data"));
+// %% Display
+println!("{}", config.label());
+}
+`);
+  let browser, server;
+  t.after(async()=>{
+    if(browser) await browser.close();
+    if(server) await server.close();
+    fs.rmSync(tmp,{recursive:true,force:true});
+  });
+  server=await boot(["--state-dir",path.join(tmp,"state"),"--root",root],tmp);
+  browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"]});
+  const page=await browser.newPage();
+  await page.goto(server.origin);
+  await page.locator("#tree button[data-path]").filter({hasText:"notebooks"}).click();
+  await page.locator("#tree button[data-path]").filter({hasText:"inline.rs"}).click();
+  const cell=n=>page.locator(`.cell[data-number="${n}"]`);
+  const idle=()=>page.waitForFunction(()=>!document.querySelector('button[aria-label="Run Create"]')?.disabled);
+  const run=async title=>{
+    await page.getByRole("button",{name:`Run ${title}`,exact:true}).click();
+    await idle();
+  };
+  await run("Define");
+  await run("Create");
+  await run("Display");
+  await cell(3).locator(".outputs").getByText("first:data",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Edit Define",exact:true}).click();
+  await cell(1).locator("textarea").fill(defs.replace("first:", "second:")+"\n");
+  await page.getByRole("button",{name:"Save",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector("#status")?.textContent==="Saved");
+  await run("Define");
+  await run("Display");
+  await cell(3).getByText(/incompatible native types/).waitFor();
+  await run("Create");
+  await run("Display");
+  await cell(3).locator(".outputs").getByText("second:data",{exact:true}).waitFor();
+  assert.match(fs.readFileSync(file,"utf8"),/\/\/ %% Define\nuse std::path::PathBuf;/);
+  assert.equal(await page.locator("#cells .cell").count(),3);
 });

@@ -1,5 +1,14 @@
 # Workbench Lab verification
 
+## v0.10.3 inline declarations
+
+- Rust 1.100.1 on Linux x64: formatting and locked Rust test suite passed (17 unit and 12 integration tests). A plain `rustc --edition=2021` build and Workbench Run All both printed `output: results` for the shipped inline example.
+- New engine regressions: no automatic publication of an unrun definition; mixed imports, struct and statements; cross-cell type identity; original file lines for a rejected edit; last good definition remains usable; explicit recreation after an edit; the same `File` reads subsequent bytes without reopening. Re-running unchanged declarations keeps type identity.
+- Browser regression uses the ordinary editor, Save and Run for an inline declaration, checks the incompatible-value diagnostic, and recreates the producer in place. The checked-in workflow still installs dependencies and Chromium before running browser tests. The Cargo alias scenario also uses an inline import. The separately enabled CPU Candle scenario passed with the expected tensor values. The browser tests obtain the package version from metadata and wait for saved Markdown rather than treating the draft preview as persistence.
+- From the extracted source ZIP, locked local installation and an out-of-tree smoke verified both the ordinary closure example and the new inline declarations example, with version 0.10.3 in the CLI and embedded UI.
+- Previous v0.10.2 timings below and in `bench/results.json` remain baseline measurements, not a new benchmark of declaration edits. An edited declaration adds one native library compile.
+- Clippy was unavailable in the local toolchain. Hosted Actions, macOS, Windows and GPU execution were not run here.
+
 ## v0.10.2 native-only release
 
 Use a current Rust toolchain and native linker. The app does not need Node at runtime. To exercise the Rust and browser release checks locally:

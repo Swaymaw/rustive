@@ -1,4 +1,4 @@
-# Workbench Lab v0.10.2
+# Workbench Lab v0.10.3
 
 A local, Rust-powered browser notebook for ordinary Rust source files. Workbench is a single installable Rust application; Python and Node are not runtime requirements.
 
@@ -31,9 +31,15 @@ The terminal uses the same notebook engine: `workbench-lab path/to/notebook.rs c
 
 Open an ordinary `.rs` notebook; no source marker or mode selection is required. Choose **Standalone Rust** for the standalone environment or register a Cargo manifest and choose that kernel by name. Workbench compiles the requested cell against the selected environment and keeps its owned values in the notebook worker’s memory. Editing or running a consumer does not silently rerun its producers. For stale or missing inputs, run the producer yourself or choose **Run prerequisites and cell** explicitly.
 
-This release removes the old JSON checkpoint engine. Existing saved source and Cargo registrations still work, but old checkpoints are not live state; rerun producers in the new session. JSON still carries UI requests and results, not native values. Older `--native` CLI flags and `native:` kernel-key prefixes are accepted for compatibility; neither selects a separate engine. The CLI can use a project’s dependencies with `--manifest-path Cargo.toml`.
+Since v0.10.2, the old JSON checkpoint engine is no longer included. Existing saved source and Cargo registrations still work, but old checkpoints are not live state; rerun producers in the new session. JSON still carries UI requests and results, not native values. Older `--native` CLI flags and `native:` kernel-key prefixes are accepted for compatibility; neither selects a separate engine. The CLI can use a project’s dependencies with `--manifest-path Cargo.toml`.
 
 Try the [Candle example](examples/candle/src/main.rs) with the [native quickstart and architecture diagram](docs/native-rust.md). The native engine is still experimental at arbitrary cross-cell boundaries. It can retain mutable Rust objects, which means running a consumer can change an earlier value. Source edits and undo do not roll those changes back. See [verification](VERIFICATION.md) for the tested scope and the [performance report](benchmark.md) for the measured workloads.
+
+## Define a struct in a normal cell
+
+Try [the inline declarations notebook](examples/inline-declarations/notebook.rs). Use ordinary `// %%` cells inside `main`. Run the cell defining the imports, struct and methods, then the cell creating an instance, then the cell using it. A normal cell can combine definitions and statements. There is no Setup cell or helper crate to create. **Run** publishes the definitions; saving or undoing source does not apply them.
+
+A successful edit creates a new shared revision. Rerun the cells that create values of old notebook-defined types; unrelated native values can stay live. A failed edit leaves the last good definitions in effect. Nothing replays automatically. See [semantics and limitations](docs/inline-declaration-design.md).
 
 ## Editor shortcuts
 

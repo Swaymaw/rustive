@@ -78,6 +78,6 @@ test("standalone CLI and Lab share sibling modules and notebook-relative files",
     assert.equal(cli.status,0,cli.stderr);
     assert.match(cli.stdout,/Read/);
     const version=spawnSync(binary,["--version"],{encoding:"utf8",cwd:os.tmpdir()});
-    assert.match(version.stdout,/0\.10\.2/);
+    assert.equal(version.stdout.trim(), `Workbench Lab ${require("../package.json").version}`);
   }finally{await s.close();fs.rmSync(tmp,{recursive:true,force:true});}
 });

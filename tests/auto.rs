@@ -433,3 +433,106 @@ fn defaulted_producer_type_requires_annotation_not_replay() {
     assert_eq!(corrected["cells"][0]["resident_stats"]["runs"], 2);
     assert_eq!(corrected["cells"][1]["output"]["stdout"], "2\n");
 }
+
+#[test]
+fn inline_declarations_publish_on_run_and_preserve_unrelated_native_values() {
+    let dir = Project::new();
+    let notebook = r#"fn main() {
+    // %% Open file
+    let mut input = std::fs::File::open("letters").unwrap();
+    // %% Definitions
+    use std::path::PathBuf;
+    struct Config(PathBuf);
+    impl Config { fn describe(&self) -> String { format!("old:{}", self.0.display()) } }
+    // %% Create
+    let config = Config(PathBuf::from("data"));
+    // %% Display
+    println!("{}", config.describe());
+    // %% Read file
+    let mut byte = [0];
+    std::io::Read::read_exact(&mut input, &mut byte).unwrap();
+    println!("{}", byte[0] as char);
+}
+"#;
+    let path = dir.update(notebook);
+    fs::write(dir.0.join("letters"), "ABC").unwrap();
+    let mut engine = Engine::start(&path);
+    let not_yet = engine.run(3);
+    assert_eq!(not_yet["activity"][0]["status"], "failed", "{not_yet}");
+    assert_eq!(not_yet["cells"][1]["resident_stats"]["runs"], 0);
+    for n in [1, 2, 3] {
+        let result = engine.run(n);
+        assert_eq!(result["activity"][0]["status"], "ran", "{result}");
+    }
+    let first = engine.run(4);
+    assert_eq!(
+        first["cells"][3]["output"]["stdout"], "old:data\n",
+        "{first}"
+    );
+    let initial = engine.run(5);
+    assert_eq!(initial["cells"][4]["output"]["stdout"], "A\n", "{initial}");
+    dir.update(&notebook.replace("struct Config(PathBuf);", "struct Config(Missing);"));
+    let broken = engine.run(2);
+    assert_eq!(broken["activity"][0]["status"], "failed", "{broken}");
+    let diagnostic = broken["cells"][1]["output"]["stderr"].as_str().unwrap();
+    assert!(
+        diagnostic.contains("Missing") && diagnostic.contains("notebook.rs:6:"),
+        "{diagnostic}"
+    );
+    let old = engine.run(4);
+    assert_eq!(old["cells"][3]["output"]["stdout"], "old:data\n", "{old}");
+    dir.update(&notebook.replace("old:{}", "new:{}"));
+    let publish = engine.run(2);
+    assert_eq!(publish["activity"][0]["status"], "ran", "{publish}");
+    let obsolete = engine.run(4);
+    assert!(
+        obsolete["cells"][3]["output"]["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("incompatible native types"),
+        "{obsolete}"
+    );
+    assert_eq!(obsolete["cells"][2]["resident_stats"]["runs"], 1);
+    let changed = engine.run(5);
+    assert_eq!(changed["cells"][4]["output"]["stdout"], "B\n", "{changed}");
+    assert_eq!(
+        changed["resident"]["generation"],
+        initial["resident"]["generation"]
+    );
+    assert_eq!(changed["cells"][0]["resident_stats"]["runs"], 1);
+    let recreated = engine.run(3);
+    assert_eq!(recreated["activity"][0]["status"], "ran", "{recreated}");
+    let current = engine.run(4);
+    assert_eq!(
+        current["cells"][3]["output"]["stdout"], "new:data\n",
+        "{current}"
+    );
+    // Rechecking unchanged declarations must not create a new type.
+    assert_eq!(engine.run(2)["activity"][0]["status"], "ran");
+    assert_eq!(engine.run(4)["cells"][3]["output"]["stdout"], "new:data\n");
+}
+
+#[test]
+fn declarations_and_executable_rust_can_share_a_normal_cell() {
+    let dir = Project::new();
+    let path = dir.update(
+        r#"fn main() {
+    // %% Normal cell
+    use std::path::PathBuf as Path;
+    struct Config { path: Path }
+    impl Config { fn make(path: Path) -> Self { Config { path } } }
+    let config = Config::make(Path::from("hello"));
+    // %% Consumer
+    println!("{}:{}", config.path.display(), Path::from("world").display());
+}
+"#,
+    );
+    let mut engine = Engine::start(&path);
+    let run = engine.ask(json!({"action":"run_all"}));
+    assert_eq!(
+        run["cells"][1]["output"]["stdout"], "hello:world\n",
+        "{run}"
+    );
+    assert_eq!(run["cells"][0]["kind"], "rust");
+    assert_eq!(run["cells"][1]["kind"], "rust");
+}

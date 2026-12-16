@@ -8,6 +8,8 @@ pub struct Cell {
     pub label: String,
     pub line: usize,
     pub code: String,
+    pub executable: String,
+    pub declarations: Option<String>,
     pub markdown: Option<String>,
     pub parse_error: Option<String>,
     pub edit_from: usize,
@@ -316,14 +318,24 @@ impl Plan {
                     }
                 }
             };
-            if statements.iter().any(|stmt| matches!(stmt, Stmt::Item(_))) {
-                parse_error = Some(format!(
-                    "Cell {}: move helper items and imports outside main",
-                    i + 1
-                ));
-            }
+            let (executable, declarations) = match super::declarations::split(code, &statements) {
+                Ok(split) => split,
+                Err(error) => {
+                    parse_error = Some(format!("Cell {}: {error}", i + 1));
+                    (code.to_owned(), None)
+                }
+            };
             let mut visitor = Uses::default();
-            visitor.statements(&statements, BTreeSet::new());
+            if declarations.is_some() {
+                let executable_statements: Vec<_> = statements
+                    .iter()
+                    .filter(|stmt| !matches!(stmt, Stmt::Item(_)))
+                    .cloned()
+                    .collect();
+                visitor.statements(&executable_statements, BTreeSet::new());
+            } else if parse_error.is_none() {
+                visitor.statements(&statements, BTreeSet::new());
+            }
             if let Some(name) = visitor.unsupported {
                 parse_error = Some(format!("Cell {}: {name}! depends on the original source location; use a shared helper or an explicit path", i+1));
             }
@@ -378,6 +390,8 @@ impl Plan {
                 },
                 line: slot.line,
                 code: code.to_owned(),
+                executable,
+                declarations,
                 inputs,
                 exports: BTreeSet::new(),
             });

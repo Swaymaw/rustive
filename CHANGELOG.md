@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.3
+
+- Replace the blanket helper/import diagnostic with inline declaration support in standard Rust cells. Run publishes imports, structs, impls and ordinary helper functions for later cells without adding any UI modes.
+- Compile each declaration revision once in the selected native worker environment. Failed edits do not replace published definitions. Live values of old notebook-defined types must be explicitly recreated; unaffected std/Cargo values are not replayed.
+- Add engine and browser regressions for mixed cells, aliases, broken edits, explicit recreation and retention of an open file.
+
 ## 0.10.2
 
 - Make native Rust sessions the sole cell execution engine in Lab and the terminal. Cargo registrations and standalone notebooks use one kernel path without a source marker or an execution-mode switch.

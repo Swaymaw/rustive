@@ -81,4 +81,6 @@ The tensor, its device and any live allocation are owned by Candle/Rust inside t
 
 Run only notebooks and Cargo packages you trust. Native Rust modules and build scripts run with your account’s privileges; separating the child process does not sandbox them. See [security](../SECURITY.md).
 
+For types defined directly in a normal notebook cell, see [inline declarations](inline-declaration-design.md). Publishing a new declaration revision does not restart the worker or implicitly rerun any producers.
+
 [Compatibility note for earlier Candle links](resident-tensors.md) · [Native performance report](../benchmark.md).

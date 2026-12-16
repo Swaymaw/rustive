@@ -1,5 +1,12 @@
 # Workbench Lab acceptance
 
+## v0.10.3 acceptance
+
+1. Write imports, structs, implementations and helpers in normal Rust cells, with no Setup UI, new markers, or manual helper package. Support cells mixing declarations and executable statements.
+2. Running definitions publishes a shared native revision. Running or editing another cell must not replay the definition or any producer. Failing edits leave the last good definitions available.
+3. Reject a typed read of an incompatible old value; explicitly recreate its producer. Preserve independent compatible values and the existing native worker. Keep source as normal Rust.
+4. Exercise both the editor’s regular Run action and the engine, including mixed cells, edited methods, failure diagnostics and ordinary Cargo dependencies. Run the installation smoke using the included inline-declaration example.
+
 ## v0.10.2 acceptance
 
 1. Every standalone notebook and registered Cargo kernel uses the same native session machinery in Lab and the CLI. Neither default construction nor a missing marker uses the retired JSON checkpoint engine. Kernel keys are canonical without a mode prefix; accept old prefixed keys and the old terminal flag when supplied.

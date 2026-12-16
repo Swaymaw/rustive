@@ -33,7 +33,7 @@ impl __WbLoan {
     where F: ::std::ops::Fn(*mut __wb_env::State) -> ::std::result::Result<T, __WbError>
     {
         self.held.as_mut().and_then(|v| v.downcast_mut()).ok_or_else(|| {
-            format!("Cell {} has incompatible native types. Give ambiguous producer bindings an explicit type (for example, 2usize), then rerun the producer and its dependencies.", self.key+1).into()
+            format!("Cell {} has incompatible native types. If inline definitions changed, rerun the producer to recreate its values. Otherwise, give ambiguous producer bindings an explicit type (for example, 2usize).", self.key+1).into()
         })
     }
 }
@@ -299,7 +299,11 @@ fn body(source: &str, imported: &BTreeSet<String>) -> Result<Body, String> {
     })
 }
 
-pub(crate) fn generate(plan: &Plan, target: usize) -> Result<(String, Vec<GeneratedCell>), String> {
+pub(crate) fn generate(
+    plan: &Plan,
+    target: usize,
+    declarations: bool,
+) -> Result<(String, Vec<GeneratedCell>), String> {
     let mut text = plan.shared.clone();
     text.push_str(HEADER);
     text.push_str(
@@ -323,13 +327,16 @@ pub unsafe extern "C" fn __wb_run(state: *mut ::std::ffi::c_void) -> i32 {
 fn __wb_invoke(state: *mut __wb_env::State) -> ::std::result::Result<(), __WbError> {
 "#,
     );
+    if declarations {
+        text.push_str("use __wb_defs::*;\n");
+    }
     let mut mappings = Vec::new();
     let mut scopes = BTreeMap::<usize, BTreeMap<String, bool>>::new();
     for i in plan.order(target) {
         let cell = &plan.cells[i];
         let imported = cell.inputs.values().flatten().cloned().collect();
-        let body =
-            body(&cell.code, &imported).map_err(|error| format!("Cell {}: {error}", i + 1))?;
+        let body = body(&cell.executable, &imported)
+            .map_err(|error| format!("Cell {}: {error}", i + 1))?;
         let start = text.bytes().filter(|&b| b == b'\n').count() + 1;
         writeln!(
             text,

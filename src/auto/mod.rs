@@ -1,3 +1,4 @@
+mod declarations;
 mod diagnostics;
 mod kernel;
 mod native_plan;
@@ -133,7 +134,10 @@ impl Session {
         self.linked = linked;
         match next {
             Some(next) => self.replace_plan(next, dependencies_changed),
-            None if dependencies_changed => self.invalidate(self.resident.current_cells()),
+            None if dependencies_changed => {
+                self.resident.drop_declarations_from(0);
+                self.invalidate(self.resident.current_cells());
+            }
             None => {}
         }
         Ok(())
@@ -151,6 +155,23 @@ impl Session {
                     .position(|(a, b)| a.code != b.code || a.label != b.label)
                     .unwrap_or(previous.cells.len().min(next.cells.len()))
             });
+            if clear_all {
+                self.resident.drop_declarations_from(0);
+            } else if let Some(i) = shift {
+                self.resident.drop_declarations_from(i);
+            } else {
+                let earliest_move = previous.cells.iter().zip(&next.cells).enumerate().find_map(
+                    |(i, (old, new))| {
+                        let same =
+                            |a: &plan::Cell, b: &plan::Cell| a.code == b.code && a.label == b.label;
+                        (!same(old, new) && previous.cells.iter().any(|other| same(other, new)))
+                            .then_some(i)
+                    },
+                );
+                if let Some(i) = earliest_move {
+                    self.resident.drop_declarations_from(i);
+                }
+            }
             if let Some(i) = shift {
                 self.history.retain(|&cell, _| cell < i);
             } else {
@@ -274,7 +295,7 @@ impl Session {
                 "deps":c.inputs.keys().map(|i|i+1).collect::<Vec<_>>(),"exports":c.exports,
                 "inputs":c.inputs.iter().map(|(i, names)|(i+1,names)).collect::<BTreeMap<_,_>>(),
                 "parse_error":c.parse_error, "cached":current,"resident_stats":self.resident.metrics(i),
-                "output":self.outputs.get(&i),"last":last,"stale":!current && last.is_some(),
+                "output":self.outputs.get(&i),"last":last,"stale":last.is_some() && (!current || self.resident.presentation_stale(i)),
                 "edit_from":c.edit_from,"edit_to":c.edit_to,
                 "kind":if c.markdown.is_some(){"markdown"}else{"rust"},"markdown":c.markdown})
         }).collect();

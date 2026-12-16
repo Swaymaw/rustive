@@ -36,6 +36,7 @@ pub struct Worker {
     child: Child,
     seq: u64,
     loaded: usize,
+    declaration_revisions: u64,
     output_offsets: [u64; 2],
 }
 
@@ -170,7 +171,8 @@ impl Worker {
             "LD_LIBRARY_PATH"
         };
         let inherited = env::var_os(key);
-        let paths = [debug.as_path(), rust_lib.as_path()]
+        let cell_dir = root.join("cells");
+        let paths = [debug.as_path(), rust_lib.as_path(), cell_dir.as_path()]
             .into_iter()
             .map(Path::to_path_buf)
             .chain(deps.iter().cloned())
@@ -189,6 +191,7 @@ impl Worker {
             child,
             seq: 1,
             loaded: 0,
+            declaration_revisions: 0,
             output_offsets: [0, 0],
         };
         worker.wait_for("ready", BOOT_LIMIT)?;
@@ -199,7 +202,19 @@ impl Worker {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    pub fn run(&mut self, source: &str) -> Result<RunOutput, String> {
+    pub fn compile_declarations(&mut self, source: &str) -> Result<PathBuf, String> {
+        // Libraries already used by a cell remain loaded. Bound the number
+        // of compiled revisions in the worker just as we bound cell modules.
+        if self.declaration_revisions >= 256 {
+            return Err("Native session reached its declaration revision limit. Reset the kernel to continue.".into());
+        }
+        let revision = self.declaration_revisions;
+        let path = self.compile(&format!("__wb_defs_{revision}"), source, None)?;
+        self.declaration_revisions += 1;
+        Ok(path)
+    }
+
+    pub fn run(&mut self, source: &str, defs: Option<&Path>) -> Result<RunOutput, String> {
         if !self.alive() {
             return Err(
                 "The resident worker stopped. Reset it, then run the required earlier cells."
@@ -218,8 +233,14 @@ impl Worker {
             );
         }
         let name = format!("__wb_cell_{}", self.seq);
+        self.compile(&name, source, defs)?;
+        self.loaded += 1;
+        self.request("run")
+    }
+
+    fn compile(&self, name: &str, source: &str, defs: Option<&Path>) -> Result<PathBuf, String> {
         let cells = self.root.join("cells");
-        let module = cells.join(library_name(&name));
+        let module = cells.join(library_name(name));
         let path = cells.join(format!("{name}.rs"));
         fs::write(&path, source).map_err(string)?;
         if module.exists() {
@@ -234,7 +255,7 @@ impl Worker {
             .current_dir(&self.toolchain_cwd)
             .args([
                 "--crate-name",
-                &name,
+                name,
                 "--edition",
                 &self.edition,
                 "--crate-type",
@@ -260,9 +281,13 @@ impl Worker {
             search.push(dir);
             compile.arg("-L").arg(search);
         }
+        if let Some(defs) = defs {
+            let mut declaration_extern = OsString::from("__wb_defs=");
+            declaration_extern.push(defs);
+            compile.arg("--extern").arg(declaration_extern);
+        }
         captured(compile, &self.root, COMPILE_LIMIT)?;
-        self.loaded += 1;
-        self.request("run")
+        Ok(module)
     }
 
     pub fn forget(&mut self, cells: &[usize]) -> Result<(), String> {
@@ -404,4 +429,96 @@ fn library_name(name: &str) -> String {
 
 fn string(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+
+    fn code(statements: &str) -> String {
+        format!(
+            r#"#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __wb_run(state: *mut ::std::ffi::c_void) -> i32 {{
+    let state = unsafe {{ &mut *state.cast::<__wb_env::State>() }};
+    {statements}
+    0
+}}"#
+        )
+    }
+
+    #[test]
+    fn revisions_share_identity_within_revision_without_restarting_worker() {
+        let scratch = runner::Scratch::new().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let mut worker = Worker::new(
+            &scratch.0,
+            "[package]\nname = \"wb-definition-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\nautobins = false",
+            "pub mod __deps {}",
+            &cwd,
+            &scratch.0,
+        ).unwrap();
+        fs::write(scratch.0.join("input.txt"), "ABC").unwrap();
+
+        let source = |tag: &str| {
+            format!(
+            "pub use std::path::PathBuf; pub struct Config(pub PathBuf); impl Config {{ pub fn describe(&self) -> String {{ format!(\"{{}}:{tag}\", self.0.display()) }} }}"
+        )
+        };
+        let v1 = worker.compile("__wb_defs_a", &source("old"), None).unwrap();
+        let result = worker
+            .run(
+                &code(
+                    r#"
+            use __wb_defs::{Config, PathBuf};
+            let mut file = std::fs::File::open("input.txt").unwrap();
+            let mut bytes = [0];
+            std::io::Read::read_exact(&mut file, &mut bytes).unwrap();
+            println!("first:{}", bytes[0] as char);
+            state.put(1, Box::new(file));
+            state.put(2, Box::new(Config(PathBuf::from("data"))));
+        "#,
+                ),
+                Some(&v1),
+            )
+            .unwrap();
+        assert_eq!(result.stdout.trim(), "first:A");
+
+        let read_config =
+            code(r#"println!("{}", state.get::<__wb_defs::Config>(2).unwrap().describe());"#);
+        assert_eq!(
+            worker.run(&read_config, Some(&v1)).unwrap().stdout.trim(),
+            "data:old"
+        );
+
+        assert!(worker
+            .compile("__wb_defs_broken", "pub struct Config(pub Missing);", None)
+            .is_err());
+        assert_eq!(
+            worker.run(&read_config, Some(&v1)).unwrap().stdout.trim(),
+            "data:old"
+        );
+
+        let v2 = worker.compile("__wb_defs_b", &source("new"), None).unwrap();
+        let out = worker
+            .run(
+                &code(
+                    r#"
+            assert!(state.get::<__wb_defs::Config>(2).is_none());
+            let mut file = state.take(1).unwrap().downcast::<std::fs::File>().unwrap();
+            let mut bytes = [0];
+            std::io::Read::read_exact(&mut file, &mut bytes).unwrap();
+            println!("after-edit:{}", bytes[0] as char);
+            state.put(1, file);
+            state.put(2, Box::new(__wb_defs::Config(__wb_defs::PathBuf::from("data"))));
+        "#,
+                ),
+                Some(&v2),
+            )
+            .unwrap();
+        assert_eq!(out.stdout.trim(), "after-edit:B");
+        assert_eq!(
+            worker.run(&read_config, Some(&v2)).unwrap().stdout.trim(),
+            "data:new"
+        );
+    }
 }
