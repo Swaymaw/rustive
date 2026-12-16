@@ -149,9 +149,6 @@ pub fn action(registry: &Registry, cmd: &Value) -> Result<Value> {
                 fs::create_dir(&out).map_err(|e| e.to_string())?;
             } else {
                 let extension = out.extension().and_then(|s| s.to_str()).unwrap_or("");
-                if !matches!(extension, "rs" | "txt" | "md") {
-                    return Err("New files must end in .rs, .txt, or .md.".into());
-                }
                 let mut file = OpenOptions::new()
                     .create_new(true)
                     .write(true)

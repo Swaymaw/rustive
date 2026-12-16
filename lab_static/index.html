@@ -27,7 +27,7 @@
       <div class="tabs" id="tabs" aria-label="Open files"></div>
       <div id="view">
         <div id="empty" class="empty"><span class="eyebrow">LOCAL RUST WORKSPACE</span><h1>Open a Rust file.</h1><p>Use <strong>Open Path</strong> to add a notebook or folder. Register Cargo kernels separately, wherever their manifests live.</p></div>
-        <header id="file" class="file" hidden><div><h1 id="title"></h1><p id="path"></p></div><button id="add-cell" aria-label="Add cell">＋ Cell</button></header>
+        <header id="file" class="file" hidden><div><h1 id="title"></h1><p id="path"></p></div><div class="notebook-actions"><button id="undo" aria-label="Undo saved change">↶ Undo</button><button id="add-cell" aria-label="Add cell">＋ Cell</button><button id="run-all" aria-label="Run all">Run all</button></div></header>
         <p id="error" class="error" role="alert" hidden></p>
         <details id="diagnostics" class="diagnostics" hidden><summary>Compiler diagnostics</summary><pre id="diagnostic-text"></pre></details>
         <section id="cells" aria-label="Cells"></section>
@@ -38,10 +38,17 @@
     <form id="path-form">
       <header class="dialog-head"><h2 id="path-title">Open Path</h2><button id="cancel-path" type="button" aria-label="Close path dialog">×</button></header>
       <p id="path-help"></p>
-      <label for="absolute-path">Absolute local path</label>
-      <input id="absolute-path" name="absolute" type="text" autocomplete="off" spellcheck="false" required>
+      <div class="picker-actions">
+        <button id="pick-home" type="button">Home</button><button id="pick-cwd" type="button">Launch folder</button><button id="pick-up" type="button">Up</button>
+        <button id="pick-mode" type="button">Find a .rs file</button><button id="pick-folder" type="button">Choose this folder</button>
+      </div>
+      <p id="picker-location" aria-live="polite"></p><div id="picker-items" aria-label="Local browse results"></div>
+      <section id="discovery" hidden><h3>Cargo packages in registered folders</h3><button id="scan-kernels" type="button">Rescan</button><div id="discovered"></div></section>
+      <details class="picker-advanced"><summary>Enter a path manually</summary><label for="absolute-path">Absolute local path</label>
+        <input id="absolute-path" name="absolute" type="text" autocomplete="off" spellcheck="false">
+        <div class="dialog-actions"><button id="confirm-path" type="submit">Register path</button></div>
+      </details>
       <p id="path-error" role="alert" hidden></p>
-      <div class="dialog-actions"><button id="confirm-path" type="submit">Register</button></div>
     </form>
   </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">

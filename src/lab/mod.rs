@@ -1,9 +1,11 @@
 mod files;
+mod history;
 mod paths;
+mod picker;
 mod registry;
 mod theme;
 
-use crate::{auto::Session, notebook::Notebook, runner};
+use crate::{auto::Session, notebook_edit, runner};
 use paths::{abs, atomic, entropy, hash, name, read, read_text, Registry, Result, MAX_SOURCE};
 use registry::Recipes;
 use serde_json::{json, Value};
@@ -35,6 +37,7 @@ struct Lab {
     order: VecDeque<(PathBuf, String)>,
     theme: Value,
     text_edit: bool,
+    history: history::History,
 }
 
 fn flag(v: &Value, k: &str) -> Result<String> {
@@ -67,6 +70,7 @@ impl Lab {
             order: VecDeque::new(),
             theme,
             text_edit,
+            history: history::History::default(),
         })
     }
     fn persist(&self) -> Result<()> {
@@ -161,7 +165,14 @@ impl Lab {
         let action = flag(&v, "action")?;
         let rel = v["path"].as_str().unwrap_or("").to_owned();
         match action.as_str() {
-            "start" | "tree" | "rescan" => return self.listing(&rel),
+            "start" | "rescan" => {
+                let mut list = self.listing(&rel)?;
+                list["discovered"] = picker::discover(&self.registry);
+                return Ok(list);
+            }
+            "tree" => return self.listing(&rel),
+            "picker" => return picker::browse(&v),
+            "scan_kernels" => return Ok(picker::discover(&self.registry)),
             "mount" | "register_kernel" => {
                 let p = abs(&flag(&v, "absolute")?)?;
                 let id = if action == "mount" {
@@ -171,6 +182,7 @@ impl Lab {
                 };
                 let mut state = self.listing("")?;
                 state["id"] = json!(id);
+                state["discovered"] = picker::discover(&self.registry);
                 return Ok(state);
             }
             "unmount" | "unregister_kernel" => {
@@ -204,29 +216,34 @@ impl Lab {
                 return Ok(json!({"ok":true,"entries":files::trash_list(&self.registry)}))
             }
             "create_path" | "rename_path" | "trash_path" | "restore_path" => {
+                let old = if matches!(action.as_str(), "rename_path" | "trash_path") {
+                    self.registry.resolve(&rel).ok()
+                } else {
+                    None
+                };
                 let answer = files::action(&self.registry, &v)?;
+                if let Some(path) = old {
+                    self.history.clear(&path);
+                }
+
                 if matches!(action.as_str(), "rename_path" | "trash_path") {
                     self.sessions.retain(|(file, _), _| file.exists());
                     self.order.retain(|(file, _)| file.exists());
                 }
                 return Ok(answer);
             }
-            "open" | "save" | "run" | "reset" | "add_cell" | "delete_cell" | "format"
-            | "format_cell" => {}
+            "open" | "save" | "run" | "run_all" | "reset" | "undo" | "add_cell" | "delete_cell"
+            | "move_cell" | "save_markdown" | "format" | "format_cell" => {}
             _ => return Err("Unknown Lab action.".into()),
         }
         let file = self.registry.resolve(&rel)?;
         let title = name(&file);
         if file.extension().and_then(|s| s.to_str()) != Some("rs") {
-            let editable = self.text_edit
-                && matches!(
-                    file.extension().and_then(|s| s.to_str()),
-                    Some("md" | "txt")
-                );
-            if action == "save" && !editable {
-                return Err("Enable --text-edit to edit .txt and .md files.".into());
+            let editable = self.text_edit;
+            if matches!(action.as_str(), "save" | "undo") && !editable {
+                return Err("Text editing is disabled in this Lab session.".into());
             }
-            if !matches!(action.as_str(), "open" | "save") {
+            if !matches!(action.as_str(), "open" | "save" | "undo") {
                 return Err("Only Rust notebooks can run or be formatted.".into());
             }
             let data = read(&file, 128 * 1024)?;
@@ -236,27 +253,34 @@ impl Lab {
             if preview.contains('\0') {
                 return Err("Lab only previews text files.".into());
             }
-            if action == "save" {
+            if matches!(action.as_str(), "save" | "undo") {
                 if v["revision"].as_str() != Some(&revision) {
                     return Err("Source changed on disk. Reopen it before saving.".into());
                 }
-                preview = flag(&v, "source")?;
-                if preview.len() > 128 * 1024 || preview.contains('\0') {
-                    return Err("Text exceeds 128 KiB or contains a NUL byte.".into());
+                if action == "undo" {
+                    preview = self.history.undo(&file, &data)?;
+                    revision = hash(preview.as_bytes());
+                } else {
+                    preview = flag(&v, "source")?;
+                    if preview.len() > 128 * 1024 || preview.contains('\0') {
+                        return Err("Text exceeds 128 KiB or contains a NUL byte.".into());
+                    }
+                    if String::from_utf8_lossy(&data).contains("\r\n")
+                        && !String::from_utf8_lossy(&data)
+                            .replace("\r\n", "")
+                            .contains('\n')
+                    {
+                        preview = preview.replace("\r\n", "\n").replace('\n', "\r\n");
+                    }
+                    atomic(&file, preview.as_bytes(), Some(&data))?;
+                    self.history
+                        .record(&file, &data, preview.as_bytes(), "text edit");
+                    revision = hash(preview.as_bytes());
                 }
-                if String::from_utf8_lossy(&data).contains("\r\n")
-                    && !String::from_utf8_lossy(&data)
-                        .replace("\r\n", "")
-                        .contains('\n')
-                {
-                    preview = preview.replace("\r\n", "\n").replace('\n', "\r\n");
-                }
-                atomic(&file, preview.as_bytes(), Some(&data))?;
-                revision = hash(preview.as_bytes());
             }
             return Ok(
                 json!({"ok":true,"path":rel,"name":title,"preview":preview,"source":preview,
-                "editable":editable,"revision":revision,"markdown":file.extension().and_then(|s|s.to_str())==Some("md")}),
+                "editable":editable,"undo":self.history.label(&file),"revision":revision,"markdown":file.extension().and_then(|s|s.to_str())==Some("md")}),
             );
         }
         let key = v["kernel"]
@@ -287,34 +311,13 @@ impl Lab {
                 source = flag(&v, "source")?;
                 write = true;
             }
-            "add_cell" | "delete_cell" => {
-                let layout = Notebook::parse(source.clone())?;
-                let requested = v["cell"].as_u64().and_then(|n| usize::try_from(n).ok());
-                if action == "add_cell" {
-                    let pos = match requested {
-                        Some(0) => layout.cells.first().map_or(layout.close_brace, |c| c.start),
-                        Some(i) => layout.cells.get(i - 1).ok_or("Cell does not exist")?.end,
-                        None => layout.close_brace,
-                    };
-                    let label = v["label"].as_str().unwrap_or("New cell").trim();
-                    if label.len() > 96 || label.chars().any(char::is_control) {
-                        return Err("Cell title must be a short line of plain text.".into());
-                    }
-                    let leading = if source[..pos].ends_with('\n') {
-                        ""
-                    } else {
-                        "\n"
-                    };
-                    source.insert_str(pos, &format!("{leading}    // %% {label}\n\n"));
-                } else {
-                    let cell = requested
-                        .and_then(|i| i.checked_sub(1))
-                        .and_then(|i| layout.cells.get(i))
-                        .ok_or("Cell does not exist")?;
-                    source.replace_range(cell.start..cell.end, "");
-                }
-                Notebook::parse(source.clone())?;
+            "add_cell" | "delete_cell" | "move_cell" | "save_markdown" => {
+                source = notebook_edit::apply(&source, &action, &v)?;
                 write = true;
+            }
+            "undo" => {
+                source = self.history.undo(&file, &before)?;
+                revision = hash(source.as_bytes());
             }
             "format" => {
                 let edition = self.edition(kernel.cloned(), &file)?;
@@ -335,9 +338,21 @@ impl Lab {
                 return Err("Notebook exceeds 1 MiB.".into());
             }
             atomic(&file, source.as_bytes(), Some(&before))?;
+            let label = match action.as_str() {
+                "add_cell" => "add cell",
+                "delete_cell" => "delete cell",
+                "move_cell" => "move cell",
+                "save_markdown" => "Markdown edit",
+                "format" => "format",
+                _ => "source edit",
+            };
+            self.history
+                .record(&file, &before, source.as_bytes(), label);
             revision = hash(source.as_bytes());
         }
+        let undo = self.history.label(&file).map(str::to_owned);
         let describe = |state: &mut Value| {
+            state["undo"] = json!(undo);
             state["kernel"] = json!(key);
             state["kernel_name"] = json!(kernel_name);
             state["path"] = json!(rel);
@@ -353,7 +368,7 @@ impl Lab {
                 return Ok(state);
             }
         };
-        let mut state=session.session.dispatch(json!({"action":match action.as_str(){"run"=>"run","reset"=>"reset",_=>"state"},"cell":v["cell"],"expected_source":source}));
+        let mut state=session.session.dispatch(json!({"action":match action.as_str(){"run"=>"run","run_all"=>"run_all","reset"=>"reset",_=>"state"},"cell":v["cell"],"expected_source":source}));
         if hash(&read(&file, MAX_SOURCE)?) != revision {
             return Err("Source changed during this action. Reopen it.".into());
         }
@@ -398,8 +413,35 @@ fn rustfmt(path: &Path, source: &str, edition: &str, fragment: bool) -> Result<S
     }
     let scratch = runner::Scratch::new().map_err(|e| e.to_string())?;
     let input = scratch.0.join("input");
+    // rustfmt indents block-comment contents, which changes the meaning
+    // of Markdown (in particular headings and fenced code). Preserve the
+    // exact payload outside the formatter and restore it afterwards.
+    let mut notes = Vec::new();
     let text = if fragment {
         format!("fn __rnb_format() {{\n{source}\n}}\n")
+    } else if let Ok(layout) = crate::notebook::Notebook::parse(source.to_owned()) {
+        let mut masked = source.to_owned();
+        let nonce = entropy()?;
+        for (i, cell) in layout.cells.iter().enumerate().rev() {
+            if notebook_edit::markdown_label(&cell.label).is_none() {
+                continue;
+            }
+            notebook_edit::markdown(&source[cell.start..cell.end])?;
+            let content = cell.start
+                + source[cell.start..cell.end]
+                    .find('\n')
+                    .ok_or("Malformed Markdown header")?
+                + 1;
+            let token = format!("// __rnb_note_{nonce}_{i}__");
+            notes.push((
+                token.clone(),
+                source[content..cell.end]
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned(),
+            ));
+            masked.replace_range(content..cell.end, &format!("    {token}\n\n"));
+        }
+        masked
     } else {
         source.to_owned()
     };
@@ -431,8 +473,24 @@ fn rustfmt(path: &Path, source: &str, edition: &str, fragment: bool) -> Result<S
             .and_then(|s| s.strip_suffix("}\n"))
             .ok_or("Formatter changed the cell wrapper unexpectedly.")?
             .to_string())
-    } else {
+    } else if notes.is_empty() {
         Ok(text)
+    } else {
+        let mut output = String::new();
+        let mut restored = 0;
+        for line in text.split_inclusive('\n') {
+            if let Some((_, body)) = notes.iter().find(|(token, _)| line.trim() == token) {
+                output.push_str(body);
+                output.push('\n');
+                restored += 1;
+            } else {
+                output.push_str(line);
+            }
+        }
+        if restored != notes.len() {
+            return Err("rustfmt changed a Markdown placeholder; no source was saved.".into());
+        }
+        Ok(output)
     }
 }
 
@@ -467,7 +525,7 @@ fn failure(req: Request, code: u16, error: &str) {
 
 pub fn serve(args: Vec<OsString>) -> Result<()> {
     let mut temp_state = None;
-    let mut text_edit = false;
+    let mut text_edit = true;
     let mut port = 8765;
     let mut paths = vec![];
     let mut kernels = vec![];
@@ -476,10 +534,11 @@ pub fn serve(args: Vec<OsString>) -> Result<()> {
         let data = || format!("Expected value after {}", arg.to_string_lossy());
         match arg.to_str().unwrap_or("") {
             "-h" | "--help" => {
-                println!("Usage: rnb lab [FOLDER_OR_NOTEBOOK] [--root PATH] [--notebook FILE.rs] [--kernel Cargo.toml] [--state-dir PATH] [--port PORT] [--text-edit]");
+                println!("Usage: rnb lab [FOLDER_OR_NOTEBOOK] [--root PATH] [--notebook FILE.rs] [--kernel Cargo.toml] [--state-dir PATH] [--port PORT] [--read-only-text]");
                 return Ok(());
             }
             "--text-edit" => text_edit = true,
+            "--read-only-text" => text_edit = false,
             "--state-dir" => temp_state = Some(PathBuf::from(args.next().ok_or_else(data)?)),
             "--port" => {
                 port = args

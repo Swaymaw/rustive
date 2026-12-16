@@ -8,6 +8,7 @@ pub struct Cell {
     pub label: String,
     pub line: usize,
     pub code: String,
+    pub markdown: Option<String>,
     pub edit_from: usize,
     pub edit_to: usize,
     pub inputs: BTreeMap<usize, BTreeSet<String>>,
@@ -281,6 +282,18 @@ impl Plan {
                 })
                 .cloned()
                 .collect::<Vec<_>>();
+            let md_label = crate::notebook_edit::markdown_label(&slot.label);
+            let markdown = if md_label.is_some() {
+                if !statements.is_empty() {
+                    return Err(format!(
+                        "Markdown cell {} cannot contain Rust statements",
+                        i + 1
+                    ));
+                }
+                Some(crate::notebook_edit::markdown(code)?)
+            } else {
+                None
+            };
             if statements.iter().any(|stmt| matches!(stmt, Stmt::Item(_))) {
                 return Err(format!(
                     "Cell {}: move helper items and imports outside main",
@@ -321,7 +334,14 @@ impl Plan {
             cells.push(Cell {
                 edit_from: source[..start_body].encode_utf16().count(),
                 edit_to: source[..slot.end].encode_utf16().count(),
-                label: if slot.label.is_empty() {
+                markdown,
+                label: if let Some(label) = md_label {
+                    if label.is_empty() {
+                        "Markdown".to_owned()
+                    } else {
+                        label.to_owned()
+                    }
+                } else if slot.label.is_empty() {
                     format!("Cell {}", i + 1)
                 } else {
                     slot.label.clone()

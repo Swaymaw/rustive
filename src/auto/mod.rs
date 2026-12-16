@@ -238,12 +238,34 @@ impl Session {
     }
 
     fn run(&mut self, target: usize) -> Result<Value, String> {
-        if target >= self.plan.as_ref().unwrap().cells.len() {
-            return Err("Cell does not exist".into());
+        let plan = self.plan.as_ref().ok_or("Missing notebook")?;
+        let cell = plan.cells.get(target).ok_or("Cell does not exist")?;
+        if cell.markdown.is_some() {
+            return Err("Markdown cells are rendered, not executed.".into());
         }
         self.build()?;
         let order = self.plan.as_ref().unwrap().order(target);
         self.invalidate(BTreeSet::from([target]));
+        self.execute(order)
+    }
+
+    fn run_all(&mut self) -> Result<Value, String> {
+        let plan = self.plan.as_ref().ok_or("Missing notebook")?;
+        let order = plan
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.markdown.is_none().then_some(i))
+            .collect::<Vec<_>>();
+        if order.is_empty() {
+            return Ok(json!([]));
+        }
+        self.build()?;
+        self.invalidate(order.iter().copied().collect());
+        self.execute(order)
+    }
+
+    fn execute(&mut self, order: Vec<usize>) -> Result<Value, String> {
         let mut activity = Vec::new();
         for i in order {
             if self.cache.contains(&i) {
@@ -336,7 +358,8 @@ impl Session {
                 json!({"number":i+1,"label":c.label,"line":c.line,"code":c.code,
                 "deps":c.inputs.keys().map(|i|i+1).collect::<Vec<_>>(),"exports":c.exports,
                 "cached":cached,"values":preview,"output":self.logs.get(&i),
-                "last":last,"stale":!cached && last.is_some(),"edit_from":c.edit_from,"edit_to":c.edit_to})
+                "last":last,"stale":!cached && last.is_some(),"edit_from":c.edit_from,"edit_to":c.edit_to,
+                "kind":if c.markdown.is_some(){"markdown"}else{"rust"},"markdown":c.markdown})
             })
             .collect();
         json!({"cells":cells,"diagnostics":self.diagnostics})
@@ -371,6 +394,7 @@ impl Session {
         match cmd["action"].as_str() {
             Some("state") => Ok(Value::Null),
             Some("run") => self.run(i()?),
+            Some("run_all") => self.run_all(),
             Some("invalidate") => {
                 self.invalidate(BTreeSet::from([i()?]));
                 Ok(Value::Null)

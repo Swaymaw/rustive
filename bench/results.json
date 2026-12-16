@@ -1,0 +1,83 @@
+{
+  "platform": "linux",
+  "arch": "x64",
+  "node": "v24.24.0",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "logical_available": 9,
+  "kernel": "6.18.64",
+  "measured_at": "2026-12-16T08:46:36.137Z",
+  "results": [
+    {
+      "items": 4096,
+      "input_bytes": 11878,
+      "startup_ms": 48.04,
+      "cold_run_all_ms": 19683.81,
+      "open": {
+        "n": 20,
+        "median": 16.36,
+        "p95": 88.95,
+        "min": 4.29,
+        "max": 301.8
+      },
+      "warm_report": {
+        "n": 20,
+        "median": 42.93,
+        "p95": 88.45,
+        "min": 13.7,
+        "max": 112.66
+      },
+      "warm_run_all": {
+        "n": 8,
+        "median": 79.51,
+        "p95": 151.11,
+        "min": 67.26,
+        "max": 151.11
+      },
+      "edit_and_report": {
+        "n": 3,
+        "median": 1325.54,
+        "p95": 1385.84,
+        "min": 932.25,
+        "max": 1385.84
+      },
+      "warm_response_bytes": 45442,
+      "server_rss_after_mib": 8.83
+    },
+    {
+      "items": 100000,
+      "input_bytes": 290000,
+      "startup_ms": 13.97,
+      "cold_run_all_ms": 18907.06,
+      "open": {
+        "n": 20,
+        "median": 8.53,
+        "p95": 61.13,
+        "min": 3.48,
+        "max": 91.5
+      },
+      "warm_report": {
+        "n": 20,
+        "median": 47.3,
+        "p95": 87.25,
+        "min": 19.09,
+        "max": 456.13
+      },
+      "warm_run_all": {
+        "n": 8,
+        "median": 374.76,
+        "p95": 594.18,
+        "min": 282.24,
+        "max": 594.18
+      },
+      "edit_and_report": {
+        "n": 3,
+        "median": 1362.61,
+        "p95": 1667.01,
+        "min": 1347.78,
+        "max": 1667.01
+      },
+      "warm_response_bytes": 3424,
+      "server_rss_after_mib": 7.25
+    }
+  ]
+}

@@ -38,12 +38,12 @@ test("file creation, optional text edits, rename, trash, restore and scoped path
     await assert.rejects(api("open",{path:mount+"/link.txt"}),/Symlink/);
     assert.equal(fs.readFileSync(outside,"utf8"),"outside");
   }finally{await tab.close();}
-  const plain=await boot(["--state-dir",state]);
+  const plain=await boot(["--state-dir",state,"--read-only-text"]);
   try{
     const start=await plain.api("start");
     const file=start.entries[0].path+"/notes/tomorrow.md";
     const opened=await plain.api("open",{path:file});
     assert.equal(opened.editable,false);
-    await assert.rejects(plain.api("save",{path:file,revision:opened.revision,source:"no"}),/--text-edit/);
+    await assert.rejects(plain.api("save",{path:file,revision:opened.revision,source:"no"}),/editing is disabled/);
   }finally{await plain.close();fs.rmSync(tmp,{recursive:true,force:true});}
 });

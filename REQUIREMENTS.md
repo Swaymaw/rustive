@@ -1,13 +1,8 @@
-# Workbench Lab v0.5 acceptance criteria
+# Workbench Lab v0.6 acceptance criteria
 
-| Feature | Acceptance check |
-|---|---|
-| Rust-only runtime | Run `rnb lab` from an empty working directory; built-in UI and API start without Python, Node, or a frontend build. |
-| Independent path registry | Register an absolute notebook file, an unrelated folder, and Cargo.toml files elsewhere; reopen them after server restart. Opening a single file does not grant sibling access. |
-| Real kernels | One notebook runs under two separately registered manifests and produces different results. Rerun with cached ancestors, and keep v0.4 stale-result behavior. |
-| Rust editing | Render Rust tokens in both read-only and inline editor surfaces. Run actual rustfmt for a draft and a whole notebook; draft formatting does not write until saved. |
-| Cells | Add an ordinary comment-delimited cell and delete one with confirmation; source changes are reversible in a text editor, revision-checked, and the resulting notebook still parses. |
-| File operations | Create Rust, text and Markdown files and folders in registered folders; rename without overwriting, move unwanted entries to recoverable Trash, and restore without overwriting a replacement. Refuse traversal, symlinks and edits outside granted paths. |
-| Optional text editing | `--text-edit` enables revision-checked editing for `.txt` and `.md` files without an extra dependency. Without it these files are read-only. |
-| Theme | Settings edit validated fonts, sizes and colors. Save as `theme.json` and restore on restart. Bad values are rejected without corrupting the saved theme. |
-| Regression and notes | Existing Rust cell engine and Cargo checks still pass. Browser integration exercises the new workflows. `plans.md` describes possible upgrades separately from shipped behavior. |
+1. **Notebook interactions.** Shift+Enter saves an active edit and advances focus without executing. Ctrl/⌘+Enter still runs. Move cells by arrows; insert Rust or Markdown directly above/below with mouse or keyboard. Run All executes Rust cells once, in order, stopping on first error. Preserve DAG caching for ordinary Run.
+2. **Rich source editing.** Edit visible UTF-8 files regardless of extension, with bounded size, binary detection, read-only option, syntax coloring for Rust and Markdown, Markdown preview and formatting controls. Retain rustfmt for Rust.
+3. **Markdown inside Rust.** Store Markdown as a marked block comment following `// %% [md]`. Round-trip text including Rust comment delimiters; reject malformed mixed cells rather than executing them. Markdown cells do not run.
+4. **Undo.** Native undo handles unsaved keystrokes. Notebook Undo restores saved source from edits, formatting, insertion, moving and deletion; external changes must not be overwritten. Trash continues to handle removed filesystem entries.
+5. **Path UX.** Pick a server-local folder, Rust file or Cargo manifest visually without needing to paste a path. Offer bounded discovery of Cargo package manifests beneath registered folders without automatically trusting or executing them. Keep standalone mode, separately registered manifests, and configurable ports.
+6. **Regression and performance.** Exercise the exact release in Rust, real HTTP and Chromium tests. Measure common current latency, resource, and transfer metrics under reproducible workloads; record sample sizes, conditions and limitations. Update README, design flow and evidence-based future plans.

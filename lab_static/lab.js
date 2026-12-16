@@ -79,6 +79,9 @@ let draft = null;
 let mounts = [];
 let pathAction = "mount";
 let fileAction = null;
+let pickerMode = "folder";
+let pickerState = null;
+let discovered = null;
 const expanded = new Set();
 
 const current = () => tabs.get(active);
@@ -106,7 +109,10 @@ function updateControls() {
   const tab=current();
   $("kernel").disabled=busy || !tab?.rust;
   $("reload").disabled=busy || !tab;
+  document.querySelectorAll("button[data-inactive]").forEach(b=>{b.disabled=true;});
   $("add-cell").disabled=busy || !tab?.rust;
+  $("undo").disabled=busy || !tab?.undo;
+  $("run-all").disabled=busy || !tab?.rust;
   $("format-notebook").disabled=busy || !tab?.rust;
   $("restart").disabled=busy || !tab?.rust;
   const editor=document.querySelector("textarea");
@@ -188,7 +194,7 @@ function tree(rows) {
 async function scan(which="start") {
   await task("Reading workspace…",async()=>{
     const data=await api(which);
-    kernels=data.kernels; mounts=data.mounts||[];
+    kernels=data.kernels; mounts=data.mounts||[]; discovered=data.discovered||discovered;
     $("tree").replaceChildren(tree(data.entries));
     render();
     status(kernels.length+" kernels available");
@@ -240,9 +246,10 @@ function startEdit(cell,full=false) {
   if (draft && draft.number===cell?.number && draft.path===active) return;
   if (!allowDiscard()) return;
   const tab=current();
-  const initial=full ? tab.source.replaceAll("\r\n","\n") : editableText(cell,tab);
+  const md=cell?.kind==="markdown" || (!tab.rust && tab.markdown);
+  const initial=cell?.kind==="markdown" ? (cell.markdown||"") : full ? tab.source.replaceAll("\r\n","\n") : editableText(cell,tab);
   draft={path:active,number:cell?.number,from:full?0:cell.edit_from,to:full?tab.source.length:cell.edit_to,
-    original:initial,value:initial,revision:tab.revision,full};
+    original:initial,value:initial,revision:tab.revision,full,md,markdownCell:cell?.kind==="markdown"};
   render();
   const edit=document.querySelector("textarea"); edit?.focus();
   edit?.setSelectionRange(0,0);
@@ -253,11 +260,17 @@ function editorNode() {
   const shadow=element("pre","editor-shadow");
   shadow.setAttribute("aria-hidden","true");
   const area=element("textarea");
-  area.setAttribute("aria-label",draft.full?(current()?.rust?"Rust source":"Text source"):"Cell Rust source");
+  area.setAttribute("aria-label",draft.md?"Markdown source":draft.full?(current()?.rust?"Rust source":"Text source"):"Cell Rust source");
   area.spellcheck=false; area.value=draft.value;
   area.rows=Math.max(4,Math.min(16,area.value.split("\n").length+1));
   const sync=()=>{shadow.scrollTop=area.scrollTop;shadow.scrollLeft=area.scrollLeft;};
-  const highlight=()=>{if(current()?.rust)paint(shadow,area.value+"\n");else shadow.textContent=area.value+"\n";sync();};
+  const mdPreview=draft.md ? element("div","md-live") : null;
+  const highlight=()=>{
+    if(draft.md){paintMarkdown(shadow,area.value+"\n");mdPreview.replaceChildren(rich(area.value));}
+    else if(current()?.rust)paint(shadow,area.value+"\n");
+    else shadow.textContent=area.value+"\n";
+    sync();
+  };
   area.addEventListener("scroll",sync);
   highlight();
   area.addEventListener("input",()=>{
@@ -271,14 +284,33 @@ function editorNode() {
   area.addEventListener("keydown",e=>{
     if (e.key==="Escape") { e.preventDefault(); draft=null; render(); return; }
     if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="s") { e.preventDefault(); save(); }
-    if ((e.ctrlKey||e.metaKey)&&e.key==="Enter"&&draft.number) { e.preventDefault(); run(draft.number); }
+    if(e.shiftKey&&e.key==="Enter"&&draft.number){e.preventDefault();e.stopPropagation();advance(draft.number,true);return;}
+    if ((e.ctrlKey||e.metaKey)&&e.key==="Enter"&&draft.number) {
+      e.preventDefault(); if(draft.markdownCell)advance(draft.number,true);else run(draft.number);
+    }
+    if(e.key==="Tab"&&!e.shiftKey&&current()?.rust&&!draft.md){
+      e.preventDefault();area.setRangeText("    ",area.selectionStart,area.selectionEnd,"end");area.dispatchEvent(new Event("input"));
+    }
+    if(e.key==="Enter"&&!e.shiftKey&&!e.metaKey&&!e.ctrlKey&&current()?.rust&&!draft.md){
+      const currentLine=area.value.slice(0,area.selectionStart).split("\n").at(-1);
+      const indent=currentLine.match(/^\s*/)[0]+(currentLine.trimEnd().endsWith("{")?"    ":"");
+      e.preventDefault();area.setRangeText("\n"+indent,area.selectionStart,area.selectionEnd,"end");area.dispatchEvent(new Event("input"));
+    }
   });
   const controls=element("div","editor-controls");
-  controls.append(element("span","hint",draft.number?"Ctrl/⌘ Enter: save and run":"Ctrl/⌘ S: save"),
+  controls.append(element("span","hint",draft.number?"Shift Enter: next cell":"Ctrl/⌘ S: save"),
     button("Cancel","",()=>{draft=null;render();}));
-  if(current()?.rust)controls.append(button("rustfmt","",()=>formatDraft()));
+  if(current()?.rust&&!draft.md)controls.append(button("rustfmt","",()=>formatDraft()));
   controls.append(button("Save","control-save",save));
-  box.append(shadow,area); wrap.append(box,controls);
+  box.append(shadow,area);
+  if(draft.md){
+    const tools=element("div","md-tools");
+    const insert=(before,after,sample)=>{area.focus();const a=area.selectionStart,b=area.selectionEnd,chosen=area.value.slice(a,b)||sample;
+      area.setRangeText(before+chosen+after,a,b,"end");area.dispatchEvent(new Event("input"));};
+    tools.append(button("Heading","",()=>insert("## ","","Heading")),button("Bold","",()=>insert("**","**","text")),
+      button("Code","",()=>insert("```rust\n","\n```","code")),button("List","",()=>insert("- ","","item")));
+    const split=element("div","md-split");split.append(box,mdPreview);wrap.append(tools,split,controls);
+  }else wrap.append(box,controls);
   return wrap;
 }
 async function commitDraft() {
@@ -288,7 +320,8 @@ async function commitDraft() {
   let body=edit.value;
   if (!edit.full && edit.to<tab.source.length && /\/\/ %%/.test(tab.source.slice(edit.to,edit.to+40)) && !body.endsWith("\n")) body+="\n";
   const source=tab.source.slice(0,edit.from)+body+tab.source.slice(edit.to);
-  const answer=await api("save",{path:active,kernel:tab.kernel,revision:edit.revision,source});
+  const answer=await api(edit.markdownCell?"save_markdown":"save",{path:active,kernel:tab.kernel,revision:edit.revision,
+    cell:edit.number,source:edit.markdownCell?edit.value:source});
   draft=null;
   receive(answer);
   if (answer.ok) status("Saved");
@@ -304,8 +337,17 @@ async function run(n) {
     receive(await api("run",{path:active,kernel:tab.kernel,revision:tab.revision,cell:n}));
   });
 }
+function addStrip(cell,where){
+  const strip=element("div","add-strip");
+  for(const [label,kind] of [["Rust","rust"],["Markdown","markdown"]]){
+    const add=button("＋ "+label,"",()=>cellMutation("add_cell",cell.number,{where,kind}));
+    add.setAttribute("aria-label","Add "+label+" "+where+" "+cell.label);
+    strip.append(add);
+  }
+  return strip;
+}
 function renderCell(cell,tab) {
-  const card=element("article","cell");
+  const card=element("article","cell"+(cell.kind==="markdown"?" markdown-cell":""));
   card.dataset.number=cell.number; card.dataset.stale=String(Boolean(cell.stale));
   const head=element("div","cell-head"), heading=element("h2");
   heading.append(element("span","n",number(cell.number)),document.createTextNode(cell.label));
@@ -313,24 +355,38 @@ function renderCell(cell,tab) {
   mark.setAttribute("aria-label","Result is not current"); mark.title="Result is not current";
   heading.append(mark);
   const go=button("Run","run",()=>run(cell.number));
+  const up=button("↑","cell-arrow",()=>cellMutation("move_cell",cell.number,{direction:"up"}));
+  const down=button("↓","cell-arrow",()=>cellMutation("move_cell",cell.number,{direction:"down"}));
+  up.setAttribute("aria-label","Move "+cell.label+" up");
+  down.setAttribute("aria-label","Move "+cell.label+" down");
+  if(cell.number===1)up.dataset.inactive="true";
+  if(cell.number===tab.cells.length)down.dataset.inactive="true";
   go.setAttribute("aria-label","Run "+cell.label);
   if (cell.deps.length) go.title="Depends on cells "+cell.deps.map(number).join(", ");
   const actions=element("div","cell-actions"), menu=element("details","cell-menu"), summary=element("summary","","⋯");
   summary.setAttribute("aria-label","Cell actions for "+cell.label);
   const options=element("div");
   options.append(button("Add cell below","",()=>cellMutation("add_cell",cell.number)),button("Delete cell","",()=>cellMutation("delete_cell",cell.number)));
-  menu.append(summary,options); actions.append(go,menu);
-  head.append(heading,actions); card.append(head);
+  menu.append(summary,options);
+  if(cell.kind!=="markdown")actions.append(go);
+  actions.append(up,down,menu);
+  head.append(heading,actions); card.append(addStrip(cell,"above"),head);
   if (draft?.path===active && draft?.number===cell.number) card.append(editorNode());
   else {
     const source=button("","cell-code",()=>startEdit(cell));
     source.setAttribute("aria-label","Edit "+cell.label);
+    if(cell.kind==="markdown"){
+      source.classList.add("markdown-content");
+      source.append(rich(cell.markdown||"Click to write Markdown."));
+      card.append(source);
+    }else {
     const raw=editableText(cell,tab).replace(/\s+$/,"");
     const indent=Math.min(...raw.split("\n").filter(l=>l.trim()).map(l=>l.match(/^\s*/)[0].length));
     const pre=element("pre");
     paint(pre,Number.isFinite(indent)?raw.split("\n").map(l=>l.slice(indent)).join("\n"):"(empty cell)");
     source.append(pre);
     card.append(source);
+    }
   }
   const outputs=element("div","outputs"+(cell.stale?" stale":""));
   const out=cell.cached?cell.output:(cell.last?.output||cell.output);
@@ -344,13 +400,14 @@ function renderCell(cell,tab) {
   }
   if (cell.output?.error) outputs.append(result("FAILED",cell.output.error + (out !== cell.output && cell.output.stderr ? "\n"+cell.output.stderr : ""),"stderr"));
   if (outputs.childElementCount) card.append(outputs);
+  card.append(addStrip(cell,"below"));
   return card;
 }
 function render() {
   const tab=current();
   renderTabs(); kernelMenu(tab);
   $("empty").hidden=Boolean(tab);
-  $("file").hidden=!tab; $("add-cell").hidden=!tab?.rust;
+  $("file").hidden=!tab; $("add-cell").hidden=!tab?.rust; $("run-all").hidden=!tab?.rust; $("undo").title=tab?.undo?"Undo "+tab.undo:"No saved change to undo";
   $("cells").replaceChildren();
   $("diagnostics").hidden=!tab?.diagnostics;
   $("diagnostics").open=Boolean(tab?.error);
@@ -382,6 +439,15 @@ $("register-kernel").addEventListener("click",()=>{document.querySelector(".menu
 $("open-path").addEventListener("click",()=>pathDialog("mount"));
 $("settings").addEventListener("click",showSettings);
 $("add-cell").addEventListener("click",()=>cellMutation("add_cell"));
+$("run-all").addEventListener("click",()=>runAll());
+$("undo").addEventListener("click",()=>undo());
+document.addEventListener("keydown",e=>{
+  const cell=e.target.closest?.(".cell");
+  if(e.shiftKey&&e.key==="Enter"&&cell&&!e.target.matches("textarea")){e.preventDefault();advance(Number(cell.dataset.number),false);}
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="z"&&!e.shiftKey&&!e.target.matches("textarea,input,[contenteditable]")&&current()?.undo){
+    e.preventDefault();undo();
+  }
+});
 $("format-notebook").addEventListener("click",()=>{document.querySelector(".menu").open=false;cellMutation("format");});
 $("root-reload").addEventListener("click",()=>scan());
 $("restart").addEventListener("click",async()=>{
@@ -439,7 +505,7 @@ async function formatDraft(){
     document.querySelector("textarea")?.focus();
   });
 }
-async function cellMutation(action,cell){
+async function cellMutation(action,cell,extra={}){
   const tab=current();
   if(!tab?.rust)return;
   if(action==="delete_cell"&&!window.confirm("Delete this code cell from the Rust file?"))return;
@@ -447,31 +513,113 @@ async function cellMutation(action,cell){
   await task(action==="format"?"Formatting with rustfmt…":"Updating cell layout…",async()=>{
     if(!(await commitDraft()))return;
     const file=current();
-    const answer=await api(action,{path:active,kernel:file.kernel,revision:file.revision,cell});
+    const answer=await api(action,{path:active,kernel:file.kernel,revision:file.revision,cell,...extra});
     receive(answer);
     if(answer.ok){
-      status(action==="format"?"Formatted and saved":action==="add_cell"?"Cell added":"Cell deleted");
+      status(({format:"Formatted and saved",add_cell:"Cell added",move_cell:"Cell moved",delete_cell:"Cell deleted"})[action]);
       if(action==="add_cell"){
-        const newCell=answer.cells?.find(c=>c.number===(cell===undefined?answer.cells.length:cell+1));
+        const newCell=answer.cells?.find(c=>c.number===(cell===undefined?answer.cells.length:extra.where==="above"?cell:cell+1));
         if(newCell)startEdit(newCell);
       }
     }
   });
 }
+async function advance(n,wasEditing){
+  let focus=null;
+  await task("Saving and moving to next cell…",async()=>{
+    if(!(await commitDraft()))return;
+    const cell=current()?.cells?.find(c=>c.number===n+1);
+    if(!cell){status("Already at the last cell");render();return;}
+    if(wasEditing){startEdit(cell);focus="textarea";}
+    else{render();focus='.cell[data-number="'+cell.number+'"] .cell-code';}
+    status("Cell "+number(cell.number));
+  });
+  if(focus)document.querySelector(focus)?.focus();
+}
+async function runAll(){
+  await task("Running all Rust cells…",async()=>{
+    if(!(await commitDraft()))return;
+    const tab=current(); const state=await api("run_all",{path:active,kernel:tab.kernel,revision:tab.revision});
+    receive(state);
+    if(state.ok&&Array.isArray(state.activity)&&!state.activity.length)status("No Rust cells to run.");
+  });
+}
+async function undo(){
+  if(!current()?.undo || !allowDiscard())return;
+  await task("Undoing the saved change…",async()=>{
+    const tab=current(); const label=tab.undo;
+    const state=await api("undo",{path:active,kernel:tab.kernel,revision:tab.revision});
+    receive(state);if(state.ok)status("Undid "+label);
+  });
+}
+function paintMarkdown(node,source){
+  const fragment=document.createDocumentFragment();
+  let fenced=false;
+  for(const ln of source.split("\n")){
+    const fence=/^\s*```/.test(ln), heading=/^\s*#{1,6}\s/.test(ln);
+    if(fence||fenced||heading){fragment.append(element("span",fence||fenced?"syn-string":"syn-keyword",ln));if(fence)fenced=!fenced;}
+    else {
+      let end=0;
+      for(const result of ln.matchAll(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)|^\s*(?:[-*+]|\d+\.|>)\s)/g)){
+        fragment.append(document.createTextNode(ln.slice(end,result.index)),
+          element("span",result[0][0]==="`"?"syn-string":"syn-macro",result[0]));
+        end=result.index+result[0].length;
+      }
+      fragment.append(document.createTextNode(ln.slice(end)));
+    }
+    fragment.append(document.createTextNode("\n"));
+  }
+  node.replaceChildren(fragment);
+}
+function discoveredList(){
+  const box=$("discovered");box.replaceChildren();
+  const items=discovered?.items||[];
+  if(!items.length)box.append(element("p","","No Cargo packages found in registered folders."));
+  for(const item of items){
+    const b=button(item.name+" · "+item.folder,"",()=>registerAbsolute(item.path));
+    b.title=item.path;if(item.registered)b.dataset.inactive="true";
+    box.append(b);
+  }
+  if(discovered?.truncated)box.append(element("p","","Scan capped; open a narrower project folder."));
+}
+function paintPicker(state){
+  pickerState=state;
+  $("picker-location").textContent=state.directory+(state.truncated?" (showing first results)":"");
+  const list=$("picker-items");list.replaceChildren();
+  for(const row of state.entries){
+    const b=button((row.kind==="folder"?"▸ ":"")+row.name,"",()=>row.kind==="folder"?loadPicker(row.absolute):registerAbsolute(row.absolute));
+    b.title=row.absolute;list.append(b);
+  }
+  if(!state.entries.length)list.append(element("p","","No matching entries."));
+  $("pick-folder").hidden=pickerMode!=="folder";
+  $("pick-mode").hidden=pathAction==="register_kernel";
+  $("pick-mode").textContent=pickerMode==="notebook"?"Find a folder":"Find a .rs file";
+}
+async function loadPicker(directory){
+  await task("Reading local folder…",async()=>{
+    $("path-error").hidden=true;
+    try{paintPicker(await api("picker",{mode:pickerMode,directory}));}
+    catch(err){$("path-error").textContent=err.message;$("path-error").hidden=false;}
+  });
+}
 function pathDialog(action){
   pathAction=action; const isKernel=action==="register_kernel";
+  pickerMode=isKernel?"kernel":"folder";
   $("path-title").textContent=isKernel?"Register Cargo kernel":"Open Path";
-  $("path-help").textContent=isKernel?"Enter a package’s Cargo.toml or its folder. It does not have to be in a registered notebook folder.":"Open a trusted .rs file, or register a folder to browse it. Only explicitly added paths appear in Files.";
-  $("absolute-path").value=""; $("path-error").hidden=true;
-  $("path-dialog").showModal(); $("absolute-path").focus();
+  $("path-help").textContent=isKernel?"Select a Cargo.toml or choose a package discovered in your registered folders.":"Choose a local folder to browse in Lab, or switch to individual .rs files.";
+  $("discovery").hidden=!isKernel;if(isKernel)discoveredList();
+  document.querySelector(".picker-advanced").open=false;
+  $("absolute-path").value="";$("path-error").hidden=true;
+  $("path-dialog").showModal();
+  loadPicker();
 }
-$("cancel-path").addEventListener("click",()=>$("path-dialog").close());
-$("path-form").addEventListener("submit",e=>{
-  e.preventDefault();
-  void task("Registering path…",async()=>{
+async function registerAbsolute(absolute){
+  if(!absolute)return;
+  await task("Registering path…",async()=>{
     try{
-      const state=await api(pathAction,{absolute:$("absolute-path").value.trim()});
-      kernels=state.kernels; mounts=state.mounts;
+      const state=await api(pathAction,{absolute});
+      kernels=state.kernels; mounts=state.mounts; discovered=state.discovered||discovered;
+      if(pathAction==="register_kernel"&&discovered?.items){for(const row of discovered.items)if(row.path===absolute)row.registered=true;}
       $("tree").replaceChildren(tree(state.entries));
       $("path-dialog").close();
       const row=state.entries.find(x=>x.path===state.id);
@@ -483,7 +631,15 @@ $("path-form").addEventListener("submit",e=>{
       }
     }catch(err){$("path-error").hidden=false;$("path-error").textContent=err.message;}
   });
-});
+}
+$("cancel-path").addEventListener("click",()=>$("path-dialog").close());
+$("path-form").addEventListener("submit",e=>{e.preventDefault();registerAbsolute($("absolute-path").value.trim());});
+$("pick-home").addEventListener("click",()=>loadPicker(pickerState?.home));
+$("pick-cwd").addEventListener("click",()=>loadPicker(pickerState?.cwd));
+$("pick-up").addEventListener("click",()=>{if(pickerState?.parent)loadPicker(pickerState.parent);});
+$("pick-mode").addEventListener("click",()=>{pickerMode=pickerMode==="folder"?"notebook":"folder";loadPicker(pickerState?.directory);});
+$("pick-folder").addEventListener("click",()=>{if(pickerState?.directory)registerAbsolute(pickerState.directory);});
+$("scan-kernels").addEventListener("click",()=>task("Scanning Cargo manifests…",async()=>{discovered=await api("scan_kernels");discoveredList();status("Cargo scan complete");}));
 const colors=new Set(["background","surface","sidebar","text","muted","border","editor","hover","focus","keyword","string","comment","number","macro","type"]);
 const sizes={font_size:[11,24,1],code_size:[10,23,1],line_height:[1.2,2.2,.01],sidebar_width:[170,400,1],radius:[0,20,1]};
 let themeDefaults={};

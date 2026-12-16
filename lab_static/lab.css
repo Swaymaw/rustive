@@ -130,3 +130,22 @@ dialog::backdrop{background:#0006}
   .top-actions select{max-width:min(42vw,220px)}
   footer span{min-width:0;overflow-wrap:anywhere}
 }
+.notebook-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+.notebook-actions button{border-color:var(--line);font-size:.82rem}
+.cell-arrow{font-size:.9rem;min-width:25px;padding:0 5px}
+.add-strip{display:flex;align-items:center;justify-content:center;gap:5px;opacity:0;min-height:24px;background:var(--surface);transition:opacity .1s ease}
+.cell:hover>.add-strip,.cell:focus-within>.add-strip{opacity:1}
+.add-strip button{font-size:.69rem;min-height:22px;line-height:1.1;padding:0 .36rem;color:var(--muted)}
+.markdown-content{background:var(--surface)}
+.md-tools,.picker-actions{display:flex;gap:5px;flex-wrap:wrap;padding:.28rem .6rem}
+.md-tools button,.picker-actions button{border-color:var(--line);font-size:.8rem}
+.md-split{display:grid;grid-template-columns:1fr 1fr}
+.md-split .md-live{min-width:0;padding:.6rem;border-left:1px solid var(--line);border-top:1px solid var(--line);background:var(--surface);overflow-wrap:anywhere}
+#picker-location{font-family:var(--code-font);font-size:.79rem;overflow-wrap:anywhere;margin:.55rem 0}
+#picker-items,#discovered{display:grid;max-height:210px;overflow:auto;border:1px solid var(--line);border-radius:var(--radius)}
+#picker-items button,#discovered button{text-align:left;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#discovery h3{font-size:.88rem}
+.picker-advanced{margin-top:.6rem}
+@media (max-width:700px){.md-split{grid-template-columns:1fr}.add-strip{opacity:1}.notebook-actions{gap:3px}}
+@media (hover:none){.add-strip{opacity:1}}
+@media (prefers-reduced-motion:reduce){.add-strip{transition:none}}

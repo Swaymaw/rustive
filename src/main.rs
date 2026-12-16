@@ -2,6 +2,7 @@ mod auto;
 mod graph;
 mod lab;
 mod notebook;
+mod notebook_edit;
 mod runner;
 mod session;
 

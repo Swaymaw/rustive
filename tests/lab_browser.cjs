@@ -34,6 +34,7 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
         await page.getByLabel("Workspace actions").click();
         await page.getByRole("button",{name:"Register Cargo kernel"}).click();
       }else await page.getByRole("button",{name:"Open Path",exact:true}).click();
+      await page.getByText("Enter a path manually",{exact:true}).click();
       await page.getByLabel("Absolute local path").fill(absolute);
       await page.locator("#confirm-path").click();
       await page.locator("#path-dialog").waitFor({state:"hidden"});
@@ -96,7 +97,7 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     await page.locator("#file-form").getByRole("button",{name:"Save",exact:true}).click();
     await text("#title","notes.md");
     await page.getByRole("button",{name:"Edit text",exact:true}).click();
-    await page.getByLabel("Text source",{exact:true}).fill("## Notes\n\n**Markdown**");
+    await page.getByLabel("Markdown source",{exact:true}).fill("## Notes\n\n**Markdown**");
     await page.getByRole("button",{name:"Save",exact:true}).click();
     await text(".rich strong","Markdown");
     assert.match(fs.readFileSync(path.join(notebooks,"notes.md"),"utf8"),/\*\*Markdown\*\*/);

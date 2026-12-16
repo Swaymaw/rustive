@@ -29,6 +29,6 @@ async function boot(args=[],cwd=ROOT){
     if(child.exitCode!==null||child.signalCode!==null)return;
     const done=once(child,"exit");child.kill("SIGTERM");await done;
   }
-  return {origin,token,api,close};
+  return {origin,token,api,close,pid:child.pid};
 }
 module.exports={boot,ROOT};
