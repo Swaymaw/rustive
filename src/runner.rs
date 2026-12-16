@@ -8,13 +8,13 @@ use std::{
 
 static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const MAX_OUTPUT: u64 = 1024 * 1024;
-const COMPILER_LIMIT: Duration = Duration::from_secs(45);
-const PROGRAM_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const COMPILER_LIMIT: Duration = Duration::from_secs(45);
+pub(crate) const PROGRAM_LIMIT: Duration = Duration::from_secs(5);
 
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         for _ in 0..64 {
             let counter = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let now = std::time::SystemTime::now()
@@ -66,7 +66,7 @@ pub struct Run {
     pub program: Option<Stage>,
 }
 
-fn capture(mut command: Command, scratch: &Path, limit: Duration) -> io::Result<Stage> {
+pub(crate) fn capture(mut command: Command, scratch: &Path, limit: Duration) -> io::Result<Stage> {
     let out = scratch.join("stdout");
     let err = scratch.join("stderr");
     command
