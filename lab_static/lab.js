@@ -5,6 +5,8 @@ import {lineEdit} from "/editor.mjs";
 const $ = id => document.getElementById(id);
 const number = n => String(n).padStart(2,"0");
 const token = document.querySelector('meta[name="rnb-token"]').content;
+// The access token arrives in the URL once; keep it out of history and screenshots.
+if (new URLSearchParams(location.search).has("token")) history.replaceState(null, "", location.pathname);
 function button(text, klass, action) {
   const node = element("button", klass, text);
   node.addEventListener("click", action);
@@ -17,6 +19,7 @@ const tabs = new Map();
 let active = null;
 let kernels = [];
 let busy = false;
+let taskPath = null;
 let tabMovesFocus = false;
 let draft = null;
 let mounts = [];
@@ -46,10 +49,10 @@ async function api(action, payload={}) {
 }
 async function task(message, fn) {
   if (busy) return;
-  busy=true; error(""); status(message); updateControls();
+  busy=true; taskPath=active; error(""); status(message); updateControls();
   try { await fn(); }
   catch (e) { error(e.message); status("Needs attention"); }
-  finally { busy=false; updateControls(); }
+  finally { busy=false; taskPath=null; updateControls(); }
 }
 function updateControls() {
   document.querySelectorAll("button,select").forEach(node=>{ node.disabled=busy; });
@@ -70,6 +73,9 @@ function updateControls() {
   $("restart").disabled=busy || !tab?.rust;
   const editor=document.querySelector("textarea");
   if (editor) editor.readOnly=busy;
+  // Interrupt is the one control that works while a task is running.
+  $("interrupt").hidden=!busy || !tab?.rust;
+  $("interrupt").disabled=!busy;
 }
 function allowDiscard() {
   if (draft && draft.value !== draft.original && !window.confirm("Discard unsaved cell edits?")) return false;
@@ -496,6 +502,13 @@ $("open-path").addEventListener("click",()=>pathDialog("mount"));
 $("settings").addEventListener("click",showSettings);
 $("add-cell").addEventListener("click",()=>cellMutation("add_cell"));
 $("run-all").addEventListener("click",()=>runAll());
+$("interrupt").addEventListener("click",async()=>{
+  if(!taskPath)return;
+  try{
+    const answer=await api("interrupt",{path:taskPath});
+    status(answer.interrupted?"Interrupting…":"Nothing is running");
+  }catch(e){error(e.message);}
+});
 $("undo").addEventListener("click",()=>undo());
 $("new-file").addEventListener("click",newFile);
 document.addEventListener("keydown",e=>{

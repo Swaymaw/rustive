@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test"), assert=require("node:assert/strict");
 const fs=require("node:fs"), os=require("node:os"), path=require("node:path");
-const {boot}=require("./lab_support.cjs");
+const {boot}=require("./support/lab.cjs");
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"playwright-core");
 const status=(page,part)=>page.waitForFunction(part=>document.querySelector("#status")?.textContent.includes(part),part,{timeout:120000});
 test("browser cell-local undo, compile error placement, Shift Run insertion and New File",async()=>{
@@ -15,7 +15,7 @@ test("browser cell-local undo, compile error placement, Shift Run insertion and 
     browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"]});
     const page=await browser.newPage();
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
-    await page.goto(lab.origin);
+    await page.goto(lab.url);
     await page.locator("#tree button[data-path]").filter({hasText:"project"}).click();
     await page.locator("#tree button[data-path]").filter({hasText:"sub"}).click();
     await page.locator("#tree button[data-path]").filter({hasText:"notebook.rs"}).click();

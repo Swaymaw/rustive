@@ -1,10 +1,8 @@
 use std::{
     ffi::{c_void, OsStr},
     fs,
-    io::{self, Write},
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
-    thread,
-    time::Duration,
 };
 
 type Entry = unsafe extern "C" fn(*mut c_void) -> i32;
@@ -75,74 +73,38 @@ fn post(root: &Path, name: &str, value: impl AsRef<[u8]>) -> io::Result<()> {
     fs::rename(temp, root.join(name))
 }
 
-#[cfg(unix)]
-fn owner_alive(owner: u32) -> bool {
-    unsafe extern "C" {
-        fn getppid() -> std::ffi::c_int;
-    }
-    unsafe { getppid() as u32 == owner }
-}
-#[cfg(not(unix))]
-fn owner_alive(_: u32) -> bool {
-    true
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
 }
 
+// Requests arrive one per line on stdin, so an idle worker blocks instead of
+// polling. When the supervisor exits (even abnormally) stdin closes and the
+// worker exits with it. Completion is reported through `complete-N`, because
+// stdout and stderr belong to the notebook's own output.
 fn main() -> io::Result<()> {
-    let root = PathBuf::from(
-        std::env::args_os()
-            .nth(1)
-            .ok_or(io::ErrorKind::InvalidInput)?,
-    );
-    let owner = std::env::args()
-        .nth(2)
-        .and_then(|s| s.parse::<u32>().ok())
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    let request = root.join("request");
+    let root = PathBuf::from(std::env::args_os().nth(1).ok_or(io::ErrorKind::InvalidInput)?);
+    let cells = root.join("cells");
     let mut state = __wb_env::State::new();
-    post(&root, "ready", b"1")?;
     let mut seq = 1u64;
-    loop {
-        if !owner_alive(owner) {
-            return Ok(());
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let mut parts = line.split_whitespace();
+        if parts.next().and_then(|s| s.parse::<u64>().ok()) != Some(seq) {
+            return Err(invalid("Resident request out of sequence"));
         }
-        let payload = match fs::read_to_string(&request) {
-            Ok(payload) => payload,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if !root.is_dir() {
-                    return Ok(());
-                }
-                thread::sleep(Duration::from_millis(3));
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        fs::remove_file(&request)?;
-        let mut parts = payload.split_whitespace();
-        let Some(n) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Malformed resident request",
-            ));
-        };
-        if n != seq {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Resident request out of sequence",
-            ));
-        }
-        let method = parts.next();
-        if method == Some("quit") {
-            return Ok(());
-        }
-        let result = match method {
+        let result = match parts.next() {
+            Some("quit") => return Ok(()),
             Some("run") => {
-                let name = format!(
-                    "{}__wb_cell_{seq}{}",
+                let name = parts.next().ok_or_else(|| invalid("Missing cell module"))?;
+                if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    return Err(invalid("Invalid cell module name"));
+                }
+                let file = format!(
+                    "{}{name}{}",
                     std::env::consts::DLL_PREFIX,
                     std::env::consts::DLL_SUFFIX
                 );
-                let path = root.join("cells").join(name);
-                match load(path.as_os_str()) {
+                match load(cells.join(file).as_os_str()) {
                     Ok(entry) => unsafe { entry((&mut state as *mut __wb_env::State).cast()) },
                     Err(e) => {
                         eprintln!("Resident loader: {e}");
@@ -152,23 +114,16 @@ fn main() -> io::Result<()> {
             }
             Some("forget") => {
                 for key in parts {
-                    let key = key
-                        .parse::<usize>()
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                    drop(state.take(key));
+                    state.forget(key.parse::<usize>().map_err(|_| invalid("Invalid cell"))?);
                 }
                 0
             }
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Unknown resident request",
-                ))
-            }
+            _ => return Err(invalid("Unknown resident request")),
         };
         io::stdout().flush()?;
         io::stderr().flush()?;
         post(&root, &format!("complete-{seq}"), result.to_string())?;
-        seq = seq.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
+        seq = seq.checked_add(1).ok_or_else(|| invalid("Too many requests"))?;
     }
+    Ok(())
 }

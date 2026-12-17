@@ -7,10 +7,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {performance} = require("node:perf_hooks");
-const {boot, ROOT} = require("../tests/lab_support.cjs");
+const {boot, ROOT} = require("../tests/support/lab.cjs");
 
 const WORKLOADS = [4096, 100_000];
-const COLD_SESSIONS = 3;
+// The first session of each workload starts with an empty dependency cache;
+// the rest reuse its compiled environment, like a second notebook would.
+const COLD_SESSIONS = 4;
 const WARM_EDITS = 20;
 const RUN_ALL_SAMPLES = 5;
 
@@ -149,18 +151,23 @@ async function main() {
   for (const items of WORKLOADS) {
     const values=Array.from({length:items},(_,i)=>(i*17)%100);
     const sessions=[];
-    for(let i=0;i<COLD_SESSIONS;i++) {
-      // Run the edit sequence only in the last session. Cold measurements
-      // never reuse the private build directory of an earlier worker.
-      sessions.push(await session(values,i===COLD_SESSIONS-1));
-    }
+    const cache=fs.mkdtempSync(path.join(os.tmpdir(),"wb-bench-cache-"));
+    process.env.WORKBENCH_CACHE_DIR=cache;
+    try {
+      for(let i=0;i<COLD_SESSIONS;i++) {
+        // Run the edit sequence only in the last session. Sessions never
+        // share a worker; only the compiled dependency environment is reused.
+        sessions.push(await session(values,i===COLD_SESSIONS-1));
+      }
+    } finally { fs.rmSync(cache,{recursive:true,force:true}); }
     const hot=sessions.at(-1);
     workloads.push({
       items, input_bytes:hot.input_bytes, sessions,
       summary:{
         startup:distribution(sessions.map(s=>s.startup_ms)),
         open:distribution(sessions.map(s=>s.open_ms)),
-        cold_producer:distribution(sessions.map(s=>s.cold_producer_ms)),
+        empty_cache_producer:distribution([sessions[0].cold_producer_ms]),
+        cached_environment_producer:distribution(sessions.slice(1).map(s=>s.cold_producer_ms)),
         warm_consumer_save:distribution(hot.warm_consumer_edits.map(s=>s.save_ms)),
         warm_consumer_run:distribution(hot.warm_consumer_edits.map(s=>s.run_ms)),
         warm_consumer_edit_and_run:distribution(hot.warm_consumer_edits.map(s=>s.save_and_run_ms)),
@@ -169,7 +176,7 @@ async function main() {
     });
   }
   console.log(JSON.stringify({
-    schema_version:1,
+    schema_version:2,
     boundary:"Node loopback Lab HTTP API, including request and response JSON, native worker compilation/loading and actual cell execution; no browser rendering",
     measured_at:new Date().toISOString(),environment:env,workloads
   },null,2));

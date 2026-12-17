@@ -11,6 +11,19 @@ pub struct Cell {
     pub(crate) end: usize,
 }
 
+impl Cell {
+    /// Offset of the first byte after this cell's `// %%` marker line, or
+    /// the cell start for an implicit preamble without a marker.
+    pub(crate) fn body_start(&self, source: &str) -> usize {
+        let code = &source[self.start..self.end];
+        if code.trim_start().starts_with("// %%") {
+            self.start + code.find('\n').map_or(code.len(), |n| n + 1)
+        } else {
+            self.start
+        }
+    }
+}
+
 pub struct Notebook {
     #[cfg(test)]
     source: String,
@@ -90,8 +103,7 @@ impl Notebook {
         }
         // syn strips a BOM and the shebang text before generating byte ranges.
         // Restore those offsets before slicing the original file.
-        let skip = source.strip_prefix('\u{feff}').map_or(0, |_| 3)
-            + file.shebang.as_ref().map_or(0, String::len);
+        let skip = crate::syntax::file_offset(&source, &file);
         let open = skip + main.block.brace_token.span.open().byte_range().end;
         let close = skip + main.block.brace_token.span.close().byte_range().start;
         let body_start = main
@@ -141,7 +153,7 @@ impl Notebook {
     // Preserve original offsets in the header/footer while excluding cells.
     pub(crate) fn skeleton(&self, source: &str) -> String {
         let mut buf = source.as_bytes().to_vec();
-        recover::blank(&mut buf[self.open_brace..self.close_brace]);
+        crate::syntax::blank(&mut buf[self.open_brace..self.close_brace]);
         String::from_utf8(buf).expect("blanking preserves UTF-8")
     }
 
@@ -152,11 +164,7 @@ impl Notebook {
             .and_then(|i| self.cells.get(i))
             .ok_or_else(|| format!("Cell must be between 1 and {}", self.cells.len()))?;
         let mut bytes = self.source.as_bytes().to_vec();
-        for b in &mut bytes[cell.end..self.close_brace] {
-            if !matches!(*b, b'\r' | b'\n') {
-                *b = b' ';
-            }
-        }
+        crate::syntax::blank(&mut bytes[cell.end..self.close_brace]);
         String::from_utf8(bytes).map_err(|_| "Invalid prefix offsets".into())
     }
 }

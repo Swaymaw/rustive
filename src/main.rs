@@ -4,6 +4,7 @@ mod native;
 mod notebook;
 mod notebook_edit;
 mod runner;
+mod syntax;
 
 use runner::Stage;
 use serde_json::{json, Value};
@@ -174,17 +175,11 @@ fn cli() -> Result<(), String> {
             _ => break,
         }
     }
-    let scratch = manifest
-        .as_ref()
-        .map(|_| runner::Scratch::new())
-        .transpose()
-        .map_err(|e| e.to_string())?;
     let recipe = manifest
-        .as_ref()
-        .zip(scratch.as_ref())
-        .map(|(m, s)| lab::cli_cargo_recipe(&path, m, &s.0))
+        .map(|m| lab::cli_cargo_recipe(&path, &m))
         .transpose()?;
-    let mut session = auto::Session::new(&path, recipe.as_deref())?;
+    runner::Scratch::sweep_stale();
+    let mut session = auto::Session::new(&path, recipe.as_ref())?;
     let Some(command) = remaining.next() else {
         return repl(session);
     };

@@ -113,16 +113,6 @@ fn selected<'a>(layout: &'a Notebook, cmd: &Value) -> Result<(usize, &'a Cell)> 
         .ok_or("Cell does not exist.")?;
     Ok((i, layout.cells.get(i).ok_or("Cell does not exist.")?))
 }
-impl Cell {
-    pub(crate) fn body_start(&self, source: &str) -> usize {
-        let code = &source[self.start..self.end];
-        if code.trim_start().starts_with("// %%") {
-            self.start + code.find('\n').map_or(code.len(), |n| n + 1)
-        } else {
-            self.start
-        }
-    }
-}
 
 fn movable(source: &str, cell: &Cell) -> String {
     let span = &source[cell.start..cell.end];
@@ -187,7 +177,7 @@ pub fn apply(source: &str, action: &str, cmd: &Value) -> Result<String> {
                     !source[cell.start..cell.end]
                         .trim_start()
                         .starts_with("// %%")
-                        && source[cell.start..cell.end].trim().len() > 0
+                        && !source[cell.start..cell.end].trim().is_empty()
                 });
             let boundary = if implicit { "    // %% preamble\n" } else { "" };
             next.insert_str(pos, &format!("{newline}{extra}{boundary}"));

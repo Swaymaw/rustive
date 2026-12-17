@@ -1,6 +1,6 @@
 [package]
 name = "workbench-lab"
-version = "0.10.3"
+version = "0.11.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
@@ -11,16 +11,16 @@ categories = ["development-tools"]
 description = "Local-first Rust notebooks with a browser interface and dependency-aware cells"
 
 [dependencies]
-syn = { version = "=2.0.117", features = ["full", "visit"] }
-proc-macro2 = { version = "=1.0.106", features = ["span-locations"] }
+syn = { version = "2.0.117", features = ["full", "visit"] }
+proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
 quote = "1"
-serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
-tiny_http = "=0.12.0"
-getrandom = "=0.2.16"
-sha2 = "=0.10.9"
-ctrlc = { version = "=3.4.7", features = ["termination"] }
-toml = "=0.8.23"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+tiny_http = "0.12.0"
+getrandom = "0.2.16"
+sha2 = "0.10.9"
+ctrlc = { version = "3.4.7", features = ["termination"] }
+toml = "0.8.23"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-trash = "=5.2.3"
+trash = "5.2.3"

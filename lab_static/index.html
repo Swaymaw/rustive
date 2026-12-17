@@ -27,7 +27,7 @@
       <div class="tabs" id="tabs" aria-label="Open files"></div>
       <div id="view">
         <div id="empty" class="empty"><span class="eyebrow">LOCAL RUST WORKSPACE</span><h1>Open a Rust file.</h1><p>Use <strong>Open Path</strong> to add a notebook or folder. Register Cargo kernels separately, wherever their manifests live.</p></div>
-        <header id="file" class="file" hidden><div><h1 id="title"></h1><p id="path"></p></div><div class="notebook-actions"><button id="full-source" aria-label="Edit notebook source">Source</button><button id="undo" aria-label="Undo saved change">↶ Undo</button><button id="add-cell" aria-label="Add cell">＋ Cell</button><button id="run-all" aria-label="Run all">Run all</button></div></header>
+        <header id="file" class="file" hidden><div><h1 id="title"></h1><p id="path"></p></div><div class="notebook-actions"><button id="full-source" aria-label="Edit notebook source">Source</button><button id="undo" aria-label="Undo saved change">↶ Undo</button><button id="add-cell" aria-label="Add cell">＋ Cell</button><button id="interrupt" class="interrupt" aria-label="Interrupt" title="Stop the running compile or cell" hidden>■ Stop</button><button id="run-all" aria-label="Run all">Run all</button></div></header>
         <p id="error" class="error" role="alert" hidden></p>
         <details id="diagnostics" class="diagnostics" hidden><summary>Compiler diagnostics</summary><pre id="diagnostic-text"></pre></details>
         <section id="cells" aria-label="Cells"></section>

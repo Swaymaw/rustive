@@ -1,6 +1,7 @@
 //! A conservative layout fallback for malformed Rust cells. The ordinary
 //! syn-based parser remains authoritative when the notebook is valid Rust.
 use super::{gap_markers, line, Cell, Notebook};
+use crate::syntax::{blank, file_offset};
 use syn::Item;
 
 // Skip multiline Rust literals and comments when looking for boundaries.
@@ -116,15 +117,10 @@ fn scan(source: &str) -> Tokens {
     tokens
 }
 
-pub(super) fn blank(buf: &mut [u8]) {
-    for b in buf {
-        if !matches!(*b, b'\r' | b'\n') {
-            *b = b' ';
-        }
-    }
-}
+/// Body start, body end (closing brace), and `// %%` markers inside the body.
+type Layout = (usize, usize, Vec<(usize, String)>);
 
-fn layout(source: &str) -> Option<(usize, usize, Vec<(usize, String)>)> {
+fn layout(source: &str) -> Option<Layout> {
     let tokens = scan(source);
     // Balanced-token inputs provide unambiguous top-level main bounds even
     // when a statement has a syntax error such as `let x = ;`.
@@ -189,8 +185,7 @@ fn layout(source: &str) -> Option<(usize, usize, Vec<(usize, String)>)> {
         let Ok(parsed) = syn::parse_file(&prefix) else {
             continue;
         };
-        let skip = source.strip_prefix('\u{feff}').map_or(0, |_| 3)
-            + parsed.shebang.as_ref().map_or(0, String::len);
+        let skip = file_offset(source, &parsed);
         let is_main = parsed.items.iter().any(|item| {
             matches!(item, Item::Fn(f) if f.sig.ident == "main" &&
                 f.block.brace_token.span.open().byte_range().start + skip == open)

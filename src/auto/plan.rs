@@ -117,13 +117,13 @@ impl Uses {
         }
     }
 
-    fn macro_tokens(&mut self, tokens: TokenStream, formatting: bool, named: &BTreeSet<String>) {
+    // Macro input is opaque to syn. Treat each identifier as a possible read:
+    // a spurious dependency only adds a prerequisite, a missing one breaks Run.
+    fn macro_tokens(&mut self, tokens: TokenStream, formatting: bool) {
         for token in tokens {
             match token {
-                TokenTree::Ident(id) if !named.contains(&id.to_string()) => {
-                    self.read(id.to_string())
-                }
-                TokenTree::Group(group) => self.macro_tokens(group.stream(), formatting, named),
+                TokenTree::Ident(id) => self.read(id.to_string()),
+                TokenTree::Group(group) => self.macro_tokens(group.stream(), formatting),
                 TokenTree::Literal(lit) if formatting => {
                     if let Ok(s) = syn::parse_str::<LitStr>(&lit.to_string()) {
                         self.format_string(&s.value());
@@ -235,7 +235,7 @@ impl<'ast> Visit<'ast> for Uses {
                 | "assert_eq"
                 | "assert_ne"
         );
-        self.macro_tokens(node.tokens.clone(), formatting, &BTreeSet::new());
+        self.macro_tokens(node.tokens.clone(), formatting);
     }
 }
 
@@ -259,18 +259,16 @@ impl Plan {
         {
             return Err("Use a plain top-level fn main() without attributes. Put shared items outside main.".into());
         }
-        let skip = source.strip_prefix('\u{feff}').map_or(0, |_| 3)
-            + file.shebang.as_ref().map_or(0, String::len);
+        let skip = crate::syntax::file_offset(&source, &file);
         let range = main.span().byte_range();
         let range = (range.start + skip)..(range.end + skip);
-        let mut shared = source[..range.start].to_owned();
         // Blank the original main without changing locations of shared items.
-        shared.extend(source.as_bytes()[range.clone()].iter().map(|&b| match b {
-            b'\n' => '\n',
-            b'\r' => '\r',
-            _ => ' ',
-        }));
-        shared.push_str(&source[range.end..]);
+        let shared = format!(
+            "{}{}{}",
+            &source[..range.start],
+            crate::syntax::blanked(&source[range.clone()]),
+            &source[range.end..]
+        );
         let mut cells: Vec<Cell> = Vec::new();
         let mut upstream = BTreeMap::new();
         for (i, slot) in layout.cells.iter().enumerate() {
@@ -292,7 +290,7 @@ impl Plan {
             let statements = if md_label.is_some() {
                 Vec::new()
             } else {
-                match syn::parse_str::<syn::Block>(&format!("{{\n{code}\n}}")) {
+                match crate::syntax::parse_block(code) {
                     Ok(block) => block.stmts,
                     Err(error) => {
                         let first_code = code
@@ -367,11 +365,7 @@ impl Plan {
                     upstream.insert(name, i);
                 }
             }
-            let start_body = if code.trim_start().starts_with("// %%") {
-                slot.start + code.find('\n').map_or(code.len(), |pos| pos + 1)
-            } else {
-                slot.start
-            };
+            let start_body = slot.body_start(&source);
             cells.push(Cell {
                 edit_from: source[..start_body].encode_utf16().count(),
                 edit_to: source[..slot.end].encode_utf16().count(),

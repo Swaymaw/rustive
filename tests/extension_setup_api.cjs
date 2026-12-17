@@ -3,7 +3,7 @@ const test=require("node:test"), assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
 const {spawnSync}=require("node:child_process");
 const {setTimeout:delay}=require("node:timers/promises");
-const {boot}=require("./lab_support.cjs");
+const {boot}=require("./support/lab.cjs");
 
 async function waitFor(api,id,accept) {
   for(let i=0;i<100;i++){

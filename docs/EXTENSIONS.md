@@ -21,7 +21,7 @@ Extensions contribute named cell actions. This is deliberately smaller than a br
 }
 ```
 
-The offline [outline example](examples/extensions/outline/lab-extension.json) also shows how to contribute an action without any executable. Template variables are `{{input}}` and `{{question}}`. For a process-based action, the declared program must be a file within that extension's own folder:
+The offline [outline example](../examples/extensions/outline/lab-extension.json) also shows how to contribute an action without any executable. Template variables are `{{input}}` and `{{question}}`. For a process-based action, the declared program must be a file within that extension's own folder:
 
 ```json
 {"kind":"command","program":"my-helper","args":["--input","{input}","--question","{question}"]}
@@ -31,7 +31,7 @@ Place an executable there (or use a native `.exe` on Windows). Arguments are pas
 
 ## GitHub Copilot
 
-The [bundled manifest](extensions/copilot.json) uses the same extension registry, setup manager, review dialog, ticket and process runner as other providers. In **Settings → Extensions**, choose **Set up GitHub Copilot**. Workbench downloads the pinned [official standalone GitHub Copilot CLI](https://github.com/github/copilot-cli/releases/tag/v1.0.127) to its private provider state, checks the archive size and SHA-256, and extracts only the named executable. This uses the host's `curl` and `tar` utilities; it does not need npm, a terminal install, administrator access, a shell installer or a global PATH change. The pinned manifest covers x64 and arm64 macOS, Windows and Linux. The download is approximately 145–174 MiB, depending on the platform.
+The [bundled manifest](../extensions/copilot.json) uses the same extension registry, setup manager, review dialog, ticket and process runner as other providers. In **Settings → Extensions**, choose **Set up GitHub Copilot**. Workbench downloads the pinned [official standalone GitHub Copilot CLI](https://github.com/github/copilot-cli/releases/tag/v1.0.127) to its private provider state, checks the archive size and SHA-256, and extracts only the named executable. This uses the host's `curl` and `tar` utilities; it does not need npm, a terminal install, administrator access, a shell installer or a global PATH change. The pinned manifest covers x64 and arm64 macOS, Windows and Linux. The download is approximately 145–174 MiB, depending on the platform.
 
 After explicit approval, the CLI starts a [GitHub device sign-in](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli). Open the displayed GitHub link, enter the displayed one-time code, and authorize there. Workbench never asks for your GitHub password or access token. The official CLI manages credentials using the host's OS keychain; headless Linux needs a working Secret Service. Workbench does not opt into plaintext credential storage. Connection and access to Copilot are subject to your GitHub plan and organization policy. Sign-in and submission are separate actions.
 

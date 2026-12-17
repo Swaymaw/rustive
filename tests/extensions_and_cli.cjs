@@ -3,7 +3,7 @@ const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"), os=require("node:os"), path=require("node:path");
 const {spawnSync}=require("node:child_process");
-const {boot,ROOT}=require("./lab_support.cjs");
+const {boot,ROOT}=require("./support/lab.cjs");
 
 test("trusted manifest example and Copilot use the same reviewed one-use extension protocol",async()=>{
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"rnb07-ext-"));

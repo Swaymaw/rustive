@@ -1,8 +1,5 @@
 use serde_json::Value;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub(super) struct Kernel {
     edition: String,
@@ -12,9 +9,8 @@ pub(super) struct Kernel {
 }
 
 impl Kernel {
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let raw = fs::read(path).map_err(|err| err.to_string())?;
-        let cfg: Value = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    /// Read a Cargo kernel recipe produced by the Lab's manifest projection.
+    pub fn from_recipe(cfg: &Value) -> Result<Self, String> {
         let field = |key: &str| {
             cfg[key]
                 .as_str()

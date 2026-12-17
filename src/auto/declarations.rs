@@ -1,5 +1,6 @@
 //! Separate module declarations from statements without changing the notebook.
 use super::plan::GeneratedCell;
+use crate::syntax::{blank, cell_range, file_offset};
 use std::{collections::BTreeMap, fmt::Write};
 use syn::{spanned::Spanned, Fields, ImplItem, Item, Stmt, Visibility};
 
@@ -15,7 +16,7 @@ fn expose(
     insertions: &mut Vec<usize>,
 ) -> Result<(), &'static str> {
     match vis {
-        Visibility::Inherited => insertions.push(token.byte_range().start - 2),
+        Visibility::Inherited => insertions.push(cell_range(token).start),
         Visibility::Public(_) => (),
         Visibility::Restricted(_) => {
             return Err("restricted visibility is not supported on inline notebook declarations")
@@ -73,7 +74,8 @@ fn public_item(item: &Item, insertions: &mut Vec<usize>) -> Result<(), &'static 
     Ok(())
 }
 
-/// syn parsed `{\nCELL\n}`, so its byte offsets include a two-byte prefix.
+/// Split a cell into executable statements and outer item declarations,
+/// both with the cell's original byte offsets and line numbers.
 pub(super) fn split(
     code: &str,
     statements: &[Stmt],
@@ -87,8 +89,7 @@ pub(super) fn split(
     let mut insertions = Vec::new();
     for statement in statements {
         if let Stmt::Item(item) = statement {
-            let r = item.span().byte_range();
-            let r = r.start - 2..r.end - 2;
+            let r = cell_range(item.span());
             definitions[r.clone()].copy_from_slice(&executable[r.clone()]);
             blank(&mut executable[r]);
             public_item(item, &mut insertions)?;
@@ -104,20 +105,11 @@ pub(super) fn split(
     ))
 }
 
-fn blank(bytes: &mut [u8]) {
-    for b in bytes {
-        if !matches!(b, b'\r' | b'\n') {
-            *b = b' ';
-        }
-    }
-}
-
 // Import context from the original module; never duplicate top-level
 // user-defined statics or Rust types in the declarations library.
 pub(super) fn import_context(shared: &str) -> Result<String, String> {
     let parsed = syn::parse_file(shared).map_err(|e| e.to_string())?;
-    let skip = shared.strip_prefix('\u{feff}').map_or(0, |_| 3)
-        + parsed.shebang.as_ref().map_or(0, String::len);
+    let skip = file_offset(shared, &parsed);
     let mut context = shared.as_bytes().to_vec();
     blank(&mut context);
     for item in &parsed.items {
@@ -168,7 +160,7 @@ mod tests {
     #[test]
     fn splits_only_outer_items_and_preserves_line_count() {
         let text = "// café\nuse std::fmt::Display;\nstruct Café(u32);\nimpl Café { fn val(&self)->u32{self.0} }\nlet x = { struct Local; Café(42) };\n";
-        let block: syn::Block = syn::parse_str(&format!("{{\n{text}\n}}")).unwrap();
+        let block = crate::syntax::parse_block(text).unwrap();
         let (run, defs) = split(text, &block.stmts).unwrap();
         let defs = defs.unwrap();
         assert_eq!(run.len(), text.len());

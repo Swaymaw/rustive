@@ -4,7 +4,7 @@ const fs=require("node:fs");
 const os=require("node:os");
 const path=require("node:path");
 const {test}=require("node:test");
-const {boot,ROOT}=require("./lab_support.cjs");
+const {boot,ROOT}=require("./support/lab.cjs");
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"playwright-core");
 
 test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files, theme and restart",async()=>{
@@ -41,7 +41,7 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
       await page.locator("#confirm-path").click();
       await page.locator("#path-dialog").waitFor({state:"hidden"});
     }
-    await page.goto(tab.origin);
+    await page.goto(tab.url);
     await text("#status","1 kernels available");
     // A direct file grant must not expose its neighboring data.
     await register("notebook",file);
@@ -120,7 +120,7 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
     await page.getByRole("button",{name:"Copy path for notes.md",exact:true}).click();
     await page.waitForFunction(()=>document.querySelector("#status")?.textContent==="Copied absolute path"||document.querySelector("#copy-dialog")?.open);
     if(await page.locator("#copy-dialog").evaluate(d=>d.open)){
-      assert.equal(await page.getByLabel("Absolute file path").inputValue(),path.join(notebooks,"notes.md"));
+      assert.equal(await page.getByLabel("Absolute file path").inputValue(),fs.realpathSync(path.join(notebooks,"notes.md")));
       await page.getByLabel("Close file path").click();
     }
     if(process.platform==="linux"){
@@ -130,6 +130,9 @@ test("Rust browser: separate kernels, inline highlighting/rustfmt, cells, files,
       assert.equal(fs.existsSync(path.join(notebooks,"notes.md")),false);
       assert.match(fs.readFileSync(path.join(tmp,"xdg","Trash","files","notes.md"),"utf8"),/Markdown/);
     }
+    // Deleting notes.md (Linux only) closes its tab; elsewhere switch back explicitly.
+    await page.locator("#tabs").getByRole("button",{name:"analysis.rs",exact:true}).click();
+    await text("#title","analysis.rs");
     await page.getByRole("button",{name:"Settings",exact:true}).click();
     const form=page.locator("#theme-form");
     await form.locator('input[name="font_size"]').fill("17");

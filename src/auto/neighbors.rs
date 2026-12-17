@@ -13,8 +13,7 @@ pub fn link(source: &str, notebook: &Path) -> Result<(String, Vec<PathBuf>), Str
     let parent = notebook
         .parent()
         .ok_or("Notebook has no surrounding folder")?;
-    let offset = source.strip_prefix('\u{feff}').map_or(0, |_| 3)
-        + parsed.shebang.as_ref().map_or(0, String::len);
+    let offset = crate::syntax::file_offset(source, &parsed);
     let mut edits = vec![];
     let mut roots = vec![];
     for item in parsed.items {

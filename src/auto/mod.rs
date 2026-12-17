@@ -74,16 +74,24 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn new(path: &Path, recipe: Option<&Path>) -> Result<Self, String> {
+    /// A notebook session. `recipe` is a projected Cargo kernel (see
+    /// `lab::registry`); without one the session uses Standalone Rust.
+    pub(crate) fn new(path: &Path, recipe: Option<&Value>) -> Result<Self, String> {
         Ok(Self {
             path: path.to_owned(),
-            kernel: recipe.map(kernel::Kernel::load).transpose()?,
+            kernel: recipe.map(kernel::Kernel::from_recipe).transpose()?,
             plan: None,
             linked: None,
             history: BTreeMap::new(),
             outputs: BTreeMap::new(),
             resident: native_session::State::default(),
         })
+    }
+
+    /// Set to stop the current compile or run of this session from another
+    /// thread. Stopping a running cell ends the worker and its values.
+    pub(crate) fn cancel_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.resident.cancel_handle()
     }
 
     fn invalidate(&mut self, mut dirty: BTreeSet<usize>) {
@@ -270,9 +278,28 @@ impl Session {
     }
 
     fn run_batch(&mut self, order: Vec<usize>, reuse_before: Option<usize>) -> Vec<Step> {
+        // A producer is reused only if every value the batch needs from it is
+        // still there (a later cell may have moved one out).
+        let mut needed = BTreeMap::<usize, BTreeSet<String>>::new();
+        if let Some(plan) = &self.plan {
+            for &i in &order {
+                for (&producer, names) in &plan.cells[i].inputs {
+                    needed
+                        .entry(producer)
+                        .or_default()
+                        .extend(names.iter().cloned());
+                }
+            }
+        }
         let mut activity = Vec::with_capacity(order.len());
         for i in order {
-            if reuse_before.is_some_and(|target| i != target) && self.resident.is_current(i) {
+            let reusable = self.resident.is_current(i)
+                && needed
+                    .get(&i)
+                    .into_iter()
+                    .flatten()
+                    .all(|name| self.resident.available(i, name).is_ok());
+            if reuse_before.is_some_and(|target| i != target) && reusable {
                 activity.push(Step::new(i, Status::Reused));
                 continue;
             }
@@ -356,8 +383,15 @@ impl Session {
     }
 }
 
+/// Line-delimited JSON protocol used by the integration tests.
 pub fn engine(path: &Path, recipe: Option<&Path>) -> Result<(), String> {
-    let mut session = Session::new(path, recipe)?;
+    let recipe = recipe
+        .map(|file| -> Result<Value, String> {
+            let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
+            serde_json::from_str(&text).map_err(|e| e.to_string())
+        })
+        .transpose()?;
+    let mut session = Session::new(path, recipe.as_ref())?;
     let mut output = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;

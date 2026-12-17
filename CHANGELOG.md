@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.11.0
+
+### Notebook behavior
+
+- Values from earlier cells are ordinary locals inside a cell: moves, macros (`assert_eq!`, `vec!`), method calls and mutation all work. Each binding has its own slot, so recreating one value no longer invalidates its siblings.
+- A cell that fails or panics keeps its inputs and publishes nothing. A value moved away by a cell is reported by name with the cell that consumed it; a value that borrows from its cell stays usable there and later cells get a plain explanation instead of a generated-code compiler error.
+- **■ Stop** interrupts a running compile (values kept) or cell (worker reset). Run all stops at the interrupted cell. `WORKBENCH_CELL_TIMEOUT` optionally limits cell run time; by default there is no limit.
+- The Lab serves requests on several threads: the file tree, other notebooks and Stop stay responsive while a cell runs. A provider call from an extension no longer blocks the Lab.
+
+### Performance and resources
+
+- Compiled dependency environments are cached per toolchain and dependency set (`WORKBENCH_CACHE_DIR`, default in the OS cache directory) and shared by sessions, notebooks and restarts. A second session's first cell drops from about 1.9 s to about 0.6 s in the benchmark. Unused entries are pruned after 30 days.
+- Idle workers no longer poll: requests arrive over a pipe and a worker exits when its Lab exits, including on Windows. Scratch directories left by crashed processes are removed at startup.
+- A Cargo kernel whose crates are not downloaded yet no longer fails with an offline resolution error: the build stays offline, and only when Cargo reports something missing does Workbench run one `cargo fetch` for the host target. `CARGO_NET_OFFLINE=true` keeps it fully offline.
+- The worker calls the toolchain's `rustc` directly instead of going through the rustup proxy for every cell.
+
+### Security
+
+- The page requires the access token printed in the terminal (or the same-site cookie set from it). Previously any local page load received the token.
+
+### Contributors
+
+- `WORKBENCH_DUMP_DIR` writes generated cell modules for debugging. Shared syntax helpers replace several duplicated parsers. Lab actions are a typed enum; HTTP lives in `src/lab/server.rs`.
+- CI caches builds, cancels superseded runs, denies clippy warnings, checks the 1.85 MSRV, audits advisories and runs browser tests on macOS too. Browser tests no longer assume Linux paths or key bindings; test files are named by feature.
+- Design and release documents moved to `docs/`. The benchmark separately reports empty-cache and cached-environment cold starts.
+
 ## 0.10.3
 
 - Replace the blanket helper/import diagnostic with inline declaration support in standard Rust cells. Run publishes imports, structs, impls and ordinary helper functions for later cells without adding any UI modes.

@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
-const {boot} = require("./lab_support.cjs");
+const {boot} = require("./support/lab.cjs");
 
 function values(state) {
   return state.cells.map(({id, undo, redo}) => [id, undo, redo]);

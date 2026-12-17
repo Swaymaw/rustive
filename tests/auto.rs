@@ -6,14 +6,27 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
+/// Share one compiled dependency environment across tests (and runs).
+fn cache_dir() -> PathBuf {
+    std::env::var_os("WORKBENCH_CACHE_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-env-cache"),
+        PathBuf::from,
+    )
+}
+
+static PROJECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 struct Project(PathBuf);
 impl Project {
     fn new() -> Self {
+        // Clock resolution is coarse on some hosts (microseconds on macOS),
+        // so parallel tests need a counter, not only a timestamp.
+        let n = PROJECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let p = std::env::temp_dir().join(format!("rnb-auto-{}-{t}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("rnb-auto-{}-{t}-{n}", std::process::id()));
         fs::create_dir(&p).unwrap();
         Self(p)
     }
@@ -39,6 +52,7 @@ impl Engine {
         let mut child = Command::new(env!("CARGO_BIN_EXE_workbench-lab"))
             .arg(path)
             .arg("auto-engine")
+            .env("WORKBENCH_CACHE_DIR", cache_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -196,18 +210,20 @@ fn compiler_diagnostics_are_attached_to_the_cell_that_caused_them() {
     );
 
     dir.update("fn main() {\n// %% source\nlet owned = String::from(\"abc\");\nlet borrowed = owned.as_str();\n// %% use\nprintln!(\"{borrowed}\");\n}\n");
-    // A reference to another local cannot outlive the producer closure.
+    // A reference to another local is fine inside its cell, but cannot
+    // outlive it; the consumer explains why instead of the producer failing.
     let borrowed = engine.run(1);
-    assert_eq!(borrowed["ok"], true, "{borrowed}");
     assert_eq!(
         borrowed["activity"],
-        json!([{"cell":1,"status":"failed"}]),
+        json!([{"cell":1,"status":"ran"}]),
         "{borrowed}"
     );
-    let error = borrowed["cells"][0]["output"]["stderr"].as_str().unwrap();
+    let consumer = engine.run(2);
+    assert_eq!(consumer["activity"][0]["status"], "failed", "{consumer}");
+    let error = consumer["cells"][1]["output"]["stderr"].as_str().unwrap();
     assert!(
-        error.contains("E0515") || error.contains("E0597"),
-        "{borrowed}"
+        error.contains("`borrowed` from cell 1 cannot be shared") && error.contains("borrows data"),
+        "{consumer}"
     );
 
     dir.update("fn main() {\n// %% source\nlet owned = String::from(\"abc\");\nlet borrowed = owned.clone();\n// %% use\nprintln!(\"{borrowed}\");\n}\n");
@@ -408,7 +424,7 @@ fn defaulted_producer_type_requires_annotation_not_replay() {
     assert_eq!(mismatch["cells"][0]["resident_stats"]["runs"], 1);
     let diagnostic = mismatch["cells"][1]["output"]["stderr"].as_str().unwrap();
     assert!(
-        diagnostic.contains("incompatible native types") && diagnostic.contains("2usize"),
+        diagnostic.contains("incompatible native type") && diagnostic.contains("2usize"),
         "{mismatch}"
     );
 
@@ -489,7 +505,7 @@ fn inline_declarations_publish_on_run_and_preserve_unrelated_native_values() {
         obsolete["cells"][3]["output"]["stderr"]
             .as_str()
             .unwrap()
-            .contains("incompatible native types"),
+            .contains("incompatible native type"),
         "{obsolete}"
     );
     assert_eq!(obsolete["cells"][2]["resident_stats"]["runs"], 1);
@@ -535,4 +551,102 @@ fn declarations_and_executable_rust_can_share_a_normal_cell() {
     );
     assert_eq!(run["cells"][0]["kind"], "rust");
     assert_eq!(run["cells"][1]["kind"], "rust");
+}
+
+#[test]
+fn ordinary_moves_and_macros_work_inside_cells_and_on_inputs() {
+    let dir = Project::new();
+    fs::write(dir.0.join("lines.txt"), "a\nb\nc\n").unwrap();
+    let path = dir.update(
+        r#"use std::io::{BufRead, BufReader};
+fn main() {
+    // %% Move within a cell
+    let s = String::from("hi");
+    let t = s;
+    let reader = BufReader::new(std::fs::File::open("lines.txt").unwrap());
+    let count = reader.lines().count();
+    // %% Produce
+    let k: i32 = 5;
+    let mut v: Vec<u32> = vec![1, 2];
+    // %% Macros and mutation on inputs
+    assert_eq!(k, 5);
+    assert!(matches!(t.as_str(), "hi"));
+    let w = vec![k; 2];
+    v.push(3);
+    println!("{w:?} {v:?} {t} {count}");
+    // %% Later reader
+    println!("{} {}", w.len(), v.len());
+}
+"#,
+    );
+    let mut engine = Engine::start(&path);
+    let state = engine.ask(json!({"action":"run_all"}));
+    let steps = state["activity"].as_array().unwrap();
+    assert!(steps.iter().all(|s| s["status"] == "ran"), "{state}");
+    assert_eq!(
+        state["cells"][2]["output"]["stdout"],
+        "[5, 5] [1, 2, 3] hi 3\n"
+    );
+    // The mutation of `v` persists in its producer's slot.
+    assert_eq!(state["cells"][3]["output"]["stdout"], "2 3\n");
+}
+
+#[test]
+fn inputs_survive_errors_and_panics_and_consumed_inputs_are_explained() {
+    let dir = Project::new();
+    let path = dir.update(
+        r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // %% Produce
+    let model = String::from("expensive");
+    let data: Vec<i32> = vec![1, 2, 3];
+    // %% Error after borrowing
+    println!("using {model}");
+    let bad: i32 = "x".parse()?;
+    // %% Panic after borrowing
+    println!("{}", data.len());
+    panic!("boom");
+    // %% Still there
+    println!("{model} {data:?}");
+    // %% Consume
+    let owned = model;
+    println!("owned {owned}");
+    // %% Needs model again
+    println!("{}", model.len());
+    Ok(())
+}
+"#,
+    );
+    let mut engine = Engine::start(&path);
+    assert_eq!(engine.run(1)["activity"][0]["status"], "ran");
+    assert_eq!(engine.run(2)["activity"][0]["status"], "failed");
+    let panicked = engine.run(3);
+    assert_eq!(panicked["activity"][0]["status"], "failed", "{panicked}");
+    assert!(panicked["cells"][2]["output"]["stderr"]
+        .as_str()
+        .unwrap()
+        .contains("boom"));
+    let kept = engine.run(4);
+    assert_eq!(
+        kept["cells"][3]["output"]["stdout"], "expensive [1, 2, 3]\n",
+        "{kept}"
+    );
+    assert_eq!(
+        engine.run(5)["cells"][4]["output"]["stdout"],
+        "owned expensive\n"
+    );
+    let moved = engine.run(6);
+    let error = moved["cells"][5]["output"]["stderr"].as_str().unwrap();
+    assert!(
+        error.contains("`model` from cell 1 was moved by cell 5"),
+        "{moved}"
+    );
+    // Run prerequisites recreates exactly the producer whose value is gone.
+    let recovered = engine.run_prerequisites(6);
+    assert_eq!(
+        recovered["activity"],
+        json!([{"cell":1,"status":"ran"},{"cell":6,"status":"ran"}]),
+        "{recovered}"
+    );
+    assert_eq!(recovered["cells"][5]["output"]["stdout"], "9\n");
+    assert_eq!(recovered["cells"][0]["resident_stats"]["runs"], 2);
 }

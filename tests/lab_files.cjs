@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {boot} = require("./lab_support.cjs");
+const {boot} = require("./support/lab.cjs");
 
 test("file creation, optional text edits, rename, trash, restore and scoped paths", async () => {
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"rnb-files-"));

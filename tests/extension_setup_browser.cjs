@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
-const {boot}=require("./lab_support.cjs");
+const {boot}=require("./support/lab.cjs");
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"playwright-core");
 
 test("the generic setup dialog chains install and sign-in and only enables on success",async()=>{
@@ -41,7 +41,7 @@ test("the generic setup dialog chains install and sign-in and only enables on su
       else if(phase==="waiting"&&loginComplete)phase="ready";
       await route.fulfill({json:{ok:true,id,phase,...phase==="waiting"?{code:"ABCD-EFGH",url:"https://github.com/login/device"}:{}}});
     });
-    await page.goto(lab.origin);
+    await page.goto(lab.url);
     await page.locator("#settings").click();
     await page.getByRole("button",{name:"Set up Fixture Provider"}).click();
     const dialog=page.getByRole("dialog",{name:"Connect Fixture Provider"});

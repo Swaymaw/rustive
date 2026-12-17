@@ -115,11 +115,7 @@ impl Recipes {
             }
         }
         let key = hash(&snapshot);
-        if !self
-            .cache
-            .get(&k.id)
-            .is_some_and(|(saved, _)| *saved == key)
-        {
+        if self.cache.get(&k.id).is_none_or(|(saved, _)| *saved != key) {
             let log = crate::runner::Scratch::new().map_err(|e| e.to_string())?;
             let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
             cmd.current_dir(cwd)

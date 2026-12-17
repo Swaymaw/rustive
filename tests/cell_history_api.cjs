@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test"), assert=require("node:assert/strict");
 const fs=require("node:fs"), os=require("node:os"), path=require("node:path");
-const {boot}=require("./lab_support.cjs");
+const {boot}=require("./support/lab.cjs");
 
 test("cell history survives saves, moves and reopening without touching another cell", async()=>{
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"workbench-history-"));

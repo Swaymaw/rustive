@@ -1,6 +1,22 @@
-//! Native cell codegen. Witness closures type-check producer bodies but are
-//! never called; the selected cell is the only closure invoked by the entry.
+//! Native cell code generation.
+//!
+//! Every exported binding lives in its own worker slot `(cell, name)`. A cell
+//! takes its inputs out of their slots into ordinary locals of their real
+//! type, so the cell body is unmodified Rust (macros, method calls and moves
+//! behave as in `main`). The body runs in an inner closure that stores the
+//! cell's own bindings when it succeeds; afterwards every input the body did
+//! not move is put back, even when the body returned an error or panicked.
+//!
+//! Earlier cells appear as never-called "witness" closures. They let rustc
+//! infer each input's type from the producer's own source, so values are
+//! retrieved with a checked downcast rather than a cast.
+//!
+//! The put-back and export statements each occupy their own generated line.
+//! When rustc rejects one (the value was moved, or borrows data that ends
+//! with the cell), the session drops that statement and recompiles: the
+//! compiler decides what can outlive a cell.
 use super::plan::{GeneratedCell, Plan};
+use crate::syntax::{cell_range, lines, parse_block};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use syn::{spanned::Spanned, visit::Visit, Expr, Pat, Stmt};
@@ -9,228 +25,122 @@ const HEADER: &str = r#"
 #[allow(unused_imports)]
 use __wb_env::__deps::*;
 type __WbError = ::std::boxed::Box<dyn ::std::error::Error>;
+type __WbState = *mut __wb_env::State;
+static __WB_STARTED: ::std::sync::atomic::AtomicBool = ::std::sync::atomic::AtomicBool::new(false);
 
-// Loans own disjoint heap boxes outside the state map. This keeps Rust
-// references stable when borrowing several inputs and restores slots even
-// if evaluation returns an error or panics during a trusted cell.
-struct __WbLoan {
-    state: *mut __wb_env::State,
-    key: usize,
-    held: Option<__wb_env::Erased>,
+// `F` is the never-called witness closure of the producing cell and `P`
+// projects one of its exports, so `T` is the producer's real binding type.
+#[allow(dead_code)]
+fn __wb_check<R, T: 'static, F, P>(state: __WbState, cell: usize, name: &str, _: &F, _: P) -> ::std::result::Result<(), __WbError>
+where
+    F: Fn(__WbState) -> ::std::result::Result<R, __WbError>,
+    P: FnOnce(R) -> T,
+{
+    unsafe { &*state }.check::<T>(cell, name).map_err(::std::convert::Into::into)
 }
-impl __WbLoan {
-    fn new(state: *mut __wb_env::State, key: usize) -> ::std::result::Result<Self, __WbError> {
-        let held = unsafe { (&mut *state).take(key) };
-        if held.is_none() {
-            return Err(format!("Cell {} is missing or stale. Run it first.", key+1).into());
-        }
-        Ok(Self { state, key, held })
-    }
-    fn get<T: 'static, F>(
-        &mut self,
-        _: &F,
-    ) -> ::std::result::Result<&mut T, __WbError>
-    where F: ::std::ops::Fn(*mut __wb_env::State) -> ::std::result::Result<T, __WbError>
-    {
-        self.held.as_mut().and_then(|v| v.downcast_mut()).ok_or_else(|| {
-            format!("Cell {} has incompatible native types. If inline definitions changed, rerun the producer to recreate its values. Otherwise, give ambiguous producer bindings an explicit type (for example, 2usize).", self.key+1).into()
-        })
-    }
+#[allow(dead_code)]
+fn __wb_take<R, T: 'static, F, P>(state: __WbState, cell: usize, name: &str, _: &F, _: P) -> T
+where
+    F: Fn(__WbState) -> ::std::result::Result<R, __WbError>,
+    P: FnOnce(R) -> T,
+{
+    unsafe { &mut *state }.take::<T>(cell, name).expect("checked native binding")
 }
-impl Drop for __WbLoan {
-    fn drop(&mut self) {
-        if let Some(value) = self.held.take() {
-            unsafe { (&mut *self.state).put(self.key, value); }
-        }
+#[allow(dead_code)]
+fn __wb_put<T: 'static>(state: __WbState, cell: usize, name: &str, value: T) {
+    unsafe { &mut *state }.put(cell, name, value)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __wb_run(state: *mut ::std::ffi::c_void) -> i32 {
+    if state.is_null() {
+        return 1;
+    }
+    let result = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| __wb_invoke(state.cast())));
+    let started = __WB_STARTED.load(::std::sync::atomic::Ordering::SeqCst);
+    match result {
+        Ok(Ok(())) => 0,
+        // 4: inputs were checked and nothing was taken from the session.
+        Ok(Err(error)) => { eprintln!("{error}"); if started { 1 } else { 4 } },
+        Err(_) => { eprintln!("Native Rust cell panicked."); 2 },
     }
 }
 "#;
 
-#[derive(Default)]
-struct Names(BTreeMap<String, bool>);
-impl<'ast> Visit<'ast> for Names {
-    fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
-        self.0
-            .insert(node.ident.to_string(), node.mutability.is_some());
-        syn::visit::visit_pat_ident(self, node);
-    }
+/// Exit status of a cell that failed before taking any input.
+pub(crate) const NOTHING_TAKEN: i32 = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Export {
+    pub name: String,
+    pub mutable: bool,
 }
 
-fn bindings(pat: &Pat) -> BTreeMap<String, bool> {
-    let mut names = Names::default();
-    names.visit_pat(pat);
-    names.0
+/// A generated statement that keeps a value beyond the cell.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Epilogue {
+    /// Store the cell's own binding.
+    Export(String),
+    /// Put an input back into its producer's slot.
+    Return(usize, String),
 }
 
-struct Places<'a> {
-    imported: &'a BTreeSet<String>,
-    scopes: Vec<BTreeSet<String>>,
-    replacements: Vec<(usize, usize, String)>,
+/// Epilogue statements rustc rejected for this cell's current code.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Skip(pub BTreeSet<Epilogue>);
+
+pub(crate) struct Generated {
+    pub source: String,
+    pub mapping: Vec<GeneratedCell>,
+    /// Generated line → the epilogue statement on that line.
+    pub epilogue: BTreeMap<usize, Epilogue>,
+    /// Bindings the target cell stores.
+    pub exports: Vec<Export>,
+    /// Inputs the target cell moves and does not put back.
+    pub consumed: Vec<(usize, String)>,
 }
 
-impl Places<'_> {
-    fn imported(&self, name: &str) -> bool {
-        self.imported.contains(name) && !self.scopes.iter().any(|s| s.contains(name))
-    }
-    fn replace(&mut self, span: proc_macro2::Span, text: String) {
-        let r = span.byte_range();
-        self.replacements.push((r.start, r.end, text));
-    }
-    fn block(&mut self, block: &syn::Block, locals: BTreeSet<String>) {
-        self.scopes.push(locals);
-        for stmt in &block.stmts {
-            if let Stmt::Local(local) = stmt {
-                if let Some(init) = &local.init {
-                    self.visit_expr(&init.expr);
-                    if let Some((_, diverge)) = &init.diverge {
-                        self.visit_expr(diverge);
-                    }
-                }
-                self.scopes
-                    .last_mut()
-                    .unwrap()
-                    .extend(bindings(&local.pat).into_keys());
-            } else {
-                self.visit_stmt(stmt);
-            }
-        }
-        self.scopes.pop();
-    }
-    fn condition_names(node: &Expr) -> BTreeSet<String> {
-        match node {
-            Expr::Let(n) => bindings(&n.pat).into_keys().collect(),
-            Expr::Binary(n) if matches!(n.op, syn::BinOp::And(_)) => {
-                let mut names = Self::condition_names(&n.left);
-                names.extend(Self::condition_names(&n.right));
-                names
-            }
-            _ => BTreeSet::new(),
-        }
-    }
+/// Generated text with a running 1-based line counter.
+struct Text {
+    text: String,
+    line: usize,
 }
 
-impl<'ast> Visit<'ast> for Places<'_> {
-    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
-        if let Some(id) = node.path.get_ident() {
-            let name = id.to_string();
-            if self.imported(&name) {
-                self.replace(id.span(), format!("(*{name})"));
-            }
-        }
+impl Text {
+    fn push(&mut self, s: &str) {
+        self.line += lines(s);
+        self.text.push_str(s);
     }
-    fn visit_field_value(&mut self, node: &'ast syn::FieldValue) {
-        if node.colon_token.is_none() {
-            if let syn::Member::Named(id) = &node.member {
-                let name = id.to_string();
-                if self.imported(&name) {
-                    self.replace(id.span(), format!("{name}: (*{name})"));
-                    return;
-                }
-            }
-        }
-        self.visit_expr(&node.expr);
-    }
-    fn visit_block(&mut self, node: &'ast syn::Block) {
-        self.block(node, BTreeSet::new());
-    }
-    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
-        self.scopes.push(
-            node.inputs
-                .iter()
-                .flat_map(|p| bindings(p).into_keys())
-                .collect(),
-        );
-        self.visit_expr(&node.body);
-        self.scopes.pop();
-    }
-    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
-        self.visit_expr(&node.expr);
-        self.block(&node.body, bindings(&node.pat).into_keys().collect());
-    }
-    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
-        self.visit_expr(&node.cond);
-        self.block(&node.then_branch, Self::condition_names(&node.cond));
-        if let Some((_, branch)) = &node.else_branch {
-            self.visit_expr(branch);
-        }
-    }
-    fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
-        self.visit_expr(&node.cond);
-        self.block(&node.body, Self::condition_names(&node.cond));
-    }
-    fn visit_arm(&mut self, node: &'ast syn::Arm) {
-        self.scopes.push(bindings(&node.pat).into_keys().collect());
-        if let Some((_, guard)) = &node.guard {
-            self.visit_expr(guard);
-        }
-        self.visit_expr(&node.body);
-        self.scopes.pop();
-    }
-    fn visit_item(&mut self, _: &'ast syn::Item) {
-        // Local items cannot capture variables from their enclosing function.
+    fn line(&mut self, s: &str) -> usize {
+        let at = self.line;
+        self.push(s);
+        self.push("\n");
+        at
     }
 }
 
 struct Body {
     source: String,
-    names: BTreeMap<String, bool>,
+    exports: Vec<Export>,
 }
 
-fn body(source: &str, imported: &BTreeSet<String>) -> Result<Body, String> {
-    let block: syn::Block =
-        syn::parse_str(&format!("{{\n{source}\n}}")).map_err(|e| e.to_string())?;
-    let mut places = Places {
-        imported,
-        scopes: Vec::new(),
-        replacements: Vec::new(),
-    };
-    places.visit_block(&block);
-    let mut exports = BTreeMap::new();
+/// Top-level bindings of a cell, and its source prepared for a closure body:
+/// closures bound with `let` are boxed as `dyn Fn` so their type is shared
+/// across separately compiled modules, and a trailing `Ok(())` (main's own
+/// return value) is masked.
+fn body(source: &str) -> Result<Body, String> {
+    let block = parse_block(source).map_err(|e| e.to_string())?;
+    let mut exports = BTreeMap::<String, bool>::new();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for stmt in &block.stmts {
         let Stmt::Local(local) = stmt else { continue };
-        let names = bindings(&local.pat);
-        let prior = exports.keys().cloned().collect::<BTreeSet<_>>();
-        exports.extend(names.iter().map(|(n, m)| (n.clone(), *m)));
+        exports.extend(bindings(&local.pat));
         let Some(init) = &local.init else { continue };
-        let Expr::Closure(closure) = init.expr.as_ref() else {
-            continue;
-        };
-        let Pat::Ident(name) = &local.pat else {
+        let (Expr::Closure(closure), Pat::Ident(name)) = (init.expr.as_ref(), &local.pat) else {
             continue;
         };
         if closure.asyncness.is_some() {
             return Err("Native cell bindings do not yet support async closures.".into());
-        }
-        if closure.capture.is_some() {
-            // The original program may move a local into the closure; it
-            // belongs to the closure after that. Do not duplicate the value
-            // in the saved tuple (or insert a hidden Clone).
-            let mut captured = Places {
-                imported: &prior,
-                scopes: Vec::new(),
-                replacements: Vec::new(),
-            };
-            captured.visit_expr_closure(closure);
-            let closure_text = {
-                let r = closure.span().byte_range();
-                &source[r.start - 2..r.end - 2]
-            };
-            let mut consumed: BTreeSet<_> = captured
-                .replacements
-                .into_iter()
-                .map(|(start, end, _)| source[start - 2..end - 2].to_owned())
-                .collect();
-            // Macro input may include identifiers and captured format
-            // fields which are opaque to the expression visitor.
-            if closure_text.contains('!') {
-                consumed.extend(
-                    closure_text
-                        .split(|c: char| c != '_' && !c.is_alphanumeric())
-                        .filter(|word| prior.contains(*word))
-                        .map(str::to_owned),
-                );
-            }
-            exports.retain(|word, _| !consumed.contains(word) || names.contains_key(word));
         }
         let types = closure
             .inputs
@@ -248,11 +158,9 @@ fn body(source: &str, imported: &BTreeSet<String>) -> Result<Body, String> {
         } else {
             "Fn"
         };
-        let r = closure.span().byte_range();
-        places
-            .replacements
-            .push((r.start, r.start, "(::std::boxed::Box::new(".into()));
-        places.replacements.push((
+        let r = cell_range(closure.span());
+        edits.push((r.start, r.start, "(::std::boxed::Box::new(".into()));
+        edits.push((
             r.end,
             r.end,
             format!(
@@ -261,156 +169,259 @@ fn body(source: &str, imported: &BTreeSet<String>) -> Result<Body, String> {
             ),
         ));
     }
-
-    // A final Ok(()) is the original main's return value, not a saved cell
-    // result. Mask it without shifting source line numbers or evaluating it.
     if let Some(Stmt::Expr(Expr::Call(call), None)) = block.stmts.last() {
-        if matches!(call.func.as_ref(), Expr::Path(f) if f.path.is_ident("Ok"))
+        let is_unit_ok = matches!(call.func.as_ref(), Expr::Path(f) if f.path.is_ident("Ok"))
             && call.args.len() == 1
-            && matches!(call.args.first(), Some(Expr::Tuple(t)) if t.elems.is_empty())
-        {
-            let range = call.span().byte_range();
-            places
-                .replacements
-                .retain(|(s, e, _)| *s < range.start || *e > range.end);
-            let masked = source[range.start - 2..range.end - 2]
-                .bytes()
-                .map(|b| {
-                    if matches!(b, b'\r' | b'\n') {
-                        b as char
-                    } else {
-                        ' '
-                    }
-                })
-                .collect();
-            places.replacements.push((range.start, range.end, masked));
+            && matches!(call.args.first(), Some(Expr::Tuple(t)) if t.elems.is_empty());
+        if is_unit_ok {
+            let r = cell_range(call.span());
+            edits.push((r.start, r.end, crate::syntax::blanked(&source[r.clone()])));
         }
     }
     let mut text = source.to_owned();
-    places
-        .replacements
-        .sort_by_key(|(start, end, _)| (*start, *end));
-    for (start, end, replacement) in places.replacements.into_iter().rev() {
-        text.replace_range(start - 2..end - 2, &replacement);
+    edits.sort_by_key(|(start, end, _)| (*start, *end));
+    for (start, end, replacement) in edits.into_iter().rev() {
+        text.replace_range(start..end, &replacement);
     }
     Ok(Body {
         source: text,
-        names: exports,
+        exports: exports
+            .into_iter()
+            .map(|(name, mutable)| Export { name, mutable })
+            .collect(),
     })
 }
 
+fn bindings(pat: &Pat) -> BTreeMap<String, bool> {
+    #[derive(Default)]
+    struct Names(BTreeMap<String, bool>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
+            self.0
+                .insert(node.ident.to_string(), node.mutability.is_some());
+            syn::visit::visit_pat_ident(self, node);
+        }
+    }
+    let mut names = Names::default();
+    names.visit_pat(pat);
+    names.0
+}
+
+/// `let [mut] name = __wb_take(…)` for each input of `cell`, typed by the
+/// producer's witness. Returns (statement, producer, name) triples.
+fn imports(
+    plan: &Plan,
+    cell: usize,
+    exported: &BTreeMap<usize, Vec<Export>>,
+) -> Result<Vec<(String, usize, String)>, String> {
+    let mut out = Vec::new();
+    for (&producer, used) in &plan.cells[cell].inputs {
+        let fields = exported.get(&producer).ok_or_else(|| {
+            format!(
+                "Cell {} is missing or stale. Run it first or explicitly choose Run prerequisites and cell.",
+                producer + 1
+            )
+        })?;
+        for name in used {
+            let Some(index) = fields.iter().position(|f| &f.name == name) else {
+                return Err(format!(
+                    "`{name}` from cell {} is not available. Rerun cell {}.",
+                    producer + 1,
+                    producer + 1
+                ));
+            };
+            let pattern = (0..fields.len())
+                .map(|i| if i == index { "__wb_v," } else { "_," })
+                .collect::<String>();
+            let call = format!(
+                "(__wb_state, {producer}, {name:?}, &__wb_cell_{producer}, |({pattern})| __wb_v)"
+            );
+            let mutable = if fields[index].mutable { "mut " } else { "" };
+            out.push((
+                format!("{mutable}{name} = __wb_take{call}"),
+                producer,
+                name.clone(),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// Generate the module that runs `target`. `exported` holds the bindings each
+/// earlier cell actually stored; `skip` lists epilogue statements to omit.
 pub(crate) fn generate(
     plan: &Plan,
     target: usize,
     declarations: bool,
-) -> Result<(String, Vec<GeneratedCell>), String> {
-    let mut text = plan.shared.clone();
-    text.push_str(HEADER);
-    text.push_str(
-        r#"
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn __wb_run(state: *mut ::std::ffi::c_void) -> i32 {
-    if state.is_null() {
-        return 1;
-    }
-    let state = state.cast::<__wb_env::State>();
-    let result = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
-        __wb_invoke(state)
-    }));
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(error)) => { eprintln!("{error}"); 1 },
-        Err(_) => { eprintln!("Native Rust cell panicked."); 2 },
-    }
-}
-#[allow(unused, unreachable_code, redundant_semicolons)]
-fn __wb_invoke(state: *mut __wb_env::State) -> ::std::result::Result<(), __WbError> {
-"#,
-    );
+    exported: &BTreeMap<usize, Vec<Export>>,
+    skip: &Skip,
+) -> Result<Generated, String> {
+    let mut text = Text {
+        text: String::new(),
+        line: 1,
+    };
+    text.push(&plan.shared);
+    text.push(HEADER);
+    text.line("#[allow(unused, unreachable_code, redundant_semicolons)]");
+    text.line("fn __wb_invoke(__wb_root: __WbState) -> ::std::result::Result<(), __WbError> {");
     if declarations {
-        text.push_str("use __wb_defs::*;\n");
+        text.line("use __wb_defs::*;");
     }
-    let mut mappings = Vec::new();
-    let mut scopes = BTreeMap::<usize, BTreeMap<String, bool>>::new();
+    let mut mapping = Vec::new();
+    let mut epilogue = BTreeMap::new();
+    let mut exports = Vec::new();
+    let mut consumed = Vec::new();
     for i in plan.order(target) {
         let cell = &plan.cells[i];
-        let imported = cell.inputs.values().flatten().cloned().collect();
-        let body = body(&cell.executable, &imported)
-            .map_err(|error| format!("Cell {}: {error}", i + 1))?;
-        let start = text.bytes().filter(|&b| b == b'\n').count() + 1;
-        writeln!(
-            text,
-            "let __wb_cell_{i} = |__wb_state: *mut __wb_env::State| -> ::std::result::Result<_, __WbError> {{"
-        )
-        .unwrap();
-        for (&j, used) in &cell.inputs {
-            let fields = scopes
-                .get(&j)
-                .ok_or_else(|| format!("Cell {}: missing producer {}", i + 1, j + 1))?;
-            let mut pattern = String::new();
-            for (field, mutable) in fields {
-                if used.contains(field) {
-                    write!(
-                        pattern,
-                        "ref {}{field},",
-                        if *mutable { "mut " } else { "" }
-                    )
-                    .unwrap();
-                } else {
-                    pattern.push_str("_,");
-                }
+        let body = body(&cell.executable).map_err(|error| format!("Cell {}: {error}", i + 1))?;
+        let inputs = imports(plan, i, exported).map_err(|e| format!("Cell {}: {e}", i + 1))?;
+        let start = text.line;
+        let code_line;
+        if i != target {
+            // Witness: type-checked only, never called.
+            let stored = exported
+                .get(&i)
+                .ok_or_else(|| format!("Cell {}: missing producer {}", target + 1, i + 1))?;
+            text.line(&format!(
+                "let __wb_cell_{i} = |__wb_state: __WbState| -> ::std::result::Result<_, __WbError> {{"
+            ));
+            for (statement, _, _) in &inputs {
+                text.line(&format!("let {statement};"));
             }
-            if !used.iter().all(|name| fields.contains_key(name)) {
-                return Err(format!(
-                    "Cell {}: native bindings missing in producer {}",
-                    i + 1,
-                    j + 1
+            code_line = text.line;
+            text.push(&body.source);
+            text.push("\n;\nOk((");
+            for export in stored {
+                text.push(&format!("{},", export.name));
+            }
+            text.line("))\n};");
+        } else {
+            text.line(&format!(
+                "let __wb_cell_{i} = |__wb_state: __WbState| -> ::std::result::Result<(), __WbError> {{"
+            ));
+            for (statement, _, _) in &inputs {
+                let check = statement
+                    .split_once("__wb_take")
+                    .map(|(_, call)| call)
+                    .expect("generated take");
+                text.line(&format!("__wb_check{check}?;"));
+            }
+            for (statement, _, _) in &inputs {
+                text.line(&format!("let {statement};"));
+            }
+            text.line("__WB_STARTED.store(true, ::std::sync::atomic::Ordering::SeqCst);");
+            text.line("let __wb_result = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| -> ::std::result::Result<(), __WbError> {");
+            code_line = text.line;
+            text.push(&body.source);
+            text.push("\n;\n");
+            // Store each binding on its own line, so a rejection names it.
+            exports = body
+                .exports
+                .iter()
+                .filter(|e| !skip.0.contains(&Epilogue::Export(e.name.clone())))
+                .cloned()
+                .collect();
+            for export in &exports {
+                let line = text.line(&format!(
+                    "__wb_put(__wb_state, {i}, {:?}, {});",
+                    export.name, export.name
                 ));
+                epilogue.insert(line, Epilogue::Export(export.name.clone()));
             }
-            writeln!(
-                text,
-                "let mut __wb_loan_{j} = __WbLoan::new(__wb_state,{j})?;"
-            )
-            .unwrap();
-            writeln!(
-                text,
-                "let &mut ({pattern}) = __wb_loan_{j}.get(&__wb_cell_{j})?;"
-            )
-            .unwrap();
+            text.line("Ok(())\n}));");
+            for (_, producer, name) in &inputs {
+                let put = Epilogue::Return(*producer, name.clone());
+                if skip.0.contains(&put) {
+                    consumed.push((*producer, name.clone()));
+                    continue;
+                }
+                let line = text.line(&format!(
+                    "__wb_put(__wb_state, {producer}, {name:?}, {name});"
+                ));
+                epilogue.insert(line, put);
+            }
+            text.line("match __wb_result { Ok(result) => result, Err(panic) => ::std::panic::resume_unwind(panic) }\n};");
         }
-        let code_line = text.bytes().filter(|&b| b == b'\n').count() + 1;
-        text.push_str(&body.source);
-        text.push_str("\n;\nOk((");
-        for name in body.names.keys() {
-            write!(text, "{name},").unwrap();
-        }
-        text.push_str("))\n};\n");
-        let end = text.bytes().filter(|&b| b == b'\n').count() + 1;
-        mappings.push(GeneratedCell::new(
+        mapping.push(GeneratedCell::new(
             i,
             start,
             code_line,
-            end,
+            text.line,
             cell.line,
             cell.code.lines().count(),
         ));
-        scopes.insert(i, body.names);
     }
-    writeln!(text, "let value = __wb_cell_{target}(state)?;\nunsafe {{ (&mut *state).put({target}, ::std::boxed::Box::new(value)); }}\nOk(())\n}}").unwrap();
-    Ok((text, mappings))
+    let mut source = text.text;
+    writeln!(source, "__wb_cell_{target}(__wb_root)\n}}").unwrap();
+    Ok(Generated {
+        source,
+        mapping,
+        epilogue,
+        exports,
+        consumed,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn native_place_rewrite_respects_local_shadowing_and_boxes_closures() {
-        let source = "let mut read = vec![];\nfile.read(&mut read)?;\nlet f = move |i: usize| read[i];\nlet file = (*file).clone();\nprintln!(\"{file}\");";
-        let b = body(source, &BTreeSet::from(["file".into()])).unwrap();
-        assert!(b.source.contains("(*file).read"));
+    fn bodies_stay_unmodified_except_boxed_closures_and_main_result() {
+        let source = "let mut read = vec![];\nfile.read(&mut read)?;\nlet f = move |i: usize| read[i];\nlet file = file.clone();\nassert_eq!(file, 1);\nOk(())";
+        let b = body(source).unwrap();
+        assert!(b.source.contains("file.read(&mut read)?"));
+        assert!(b.source.contains("assert_eq!(file, 1);"));
         assert!(b.source.contains("::std::ops::Fn(usize) -> _"));
-        assert!(b.source.ends_with("println!(\"{file}\");"));
-        assert!(!b.names.contains_key("read"));
-        assert!(b.names.contains_key("f"));
+        assert!(!b.source.contains("Ok(())"));
+        assert_eq!(b.source.lines().count(), source.lines().count());
+        let names: Vec<_> = b
+            .exports
+            .iter()
+            .map(|e| (e.name.as_str(), e.mutable))
+            .collect();
+        assert_eq!(names, [("f", false), ("file", false), ("read", true)]);
+    }
+
+    #[test]
+    fn untyped_closure_bindings_are_rejected() {
+        assert!(body("let f = |i| i + 1;").is_err());
+    }
+
+    #[test]
+    fn epilogue_statements_are_on_their_own_lines() {
+        let plan = Plan::parse(
+            "fn main() {\n// %% a\nlet s = String::new();\n// %% b\nlet t = s;\nlet n = 1u8;\n}\n"
+                .into(),
+        )
+        .unwrap();
+        let exported = BTreeMap::from([(
+            0,
+            vec![Export {
+                name: "s".into(),
+                mutable: false,
+            }],
+        )]);
+        let skip = Skip(BTreeSet::from([Epilogue::Export("t".into())]));
+        let generated = generate(&plan, 1, false, &exported, &skip).unwrap();
+        let lines: Vec<_> = generated.source.lines().collect();
+        for (&line, statement) in &generated.epilogue {
+            let text = lines[line - 1];
+            match statement {
+                Epilogue::Export(name) => assert!(text.contains(name.as_str())),
+                Epilogue::Return(cell, name) => {
+                    assert_eq!(*cell, 0);
+                    assert!(text.starts_with("__wb_put") && text.contains(name.as_str()));
+                }
+            }
+        }
+        assert_eq!(
+            generated.exports,
+            [Export {
+                name: "n".into(),
+                mutable: false
+            }]
+        );
+        assert!(generated.consumed.is_empty());
     }
 }

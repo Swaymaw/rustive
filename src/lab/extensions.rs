@@ -181,7 +181,7 @@ impl Extensions {
                 }
             }
             Adapter::ManagedCommand { args } => {
-                if !args_ok(args) || !m.setup.as_ref().is_some_and(|s| s.install.is_some()) {
+                if !args_ok(args) || m.setup.as_ref().is_none_or(|s| s.install.is_none()) {
                     return Err(
                         "Managed extensions require a pinned installer and valid CLI arguments."
                             .into(),
@@ -351,7 +351,9 @@ impl Extensions {
         )
     }
 
-    pub fn run(&mut self, cmd: &Value, theme: &Value) -> Result<Value> {
+    /// Consume an approval ticket and prepare the provider call. The call
+    /// itself happens in [`Extensions::execute`], outside the Lab lock.
+    pub fn approve(&mut self, cmd: &Value, theme: &Value) -> Result<Approved> {
         if cmd["confirm"] != true {
             return Err("Review and explicitly run the extension prompt.".into());
         }
@@ -363,60 +365,87 @@ impl Extensions {
             .iter()
             .position(|a| a.code == code)
             .ok_or("This extension approval has expired or already been used.")?;
-        let a = self.pending.remove(i).unwrap();
+        let a = self.pending.remove(i).expect("position is in range");
         if a.time.elapsed() > Duration::from_secs(300) || theme["extensions"][&a.id] != true {
             return Err("This approval has expired or the extension was disabled.".into());
         }
         let ext = &self.installed[&a.id];
-        let result = match &ext.handler {
-            Resolved::Template(template) => template
-                .replace("{{question}}", &a.question)
-                .replace("{{input}}", &a.input),
-            Resolved::Command { args, .. } => {
-                if !self.is_ready(ext) {
-                    return Err("Connect this provider in Settings before sending a prompt.".into());
-                }
-                let launched = self
-                    .executable(ext)
-                    .ok_or("The extension executable is not available.")?;
-                let scratch = runner::Scratch::new().map_err(|e| e.to_string())?;
-                let mut command = Command::new(launched);
-                command.current_dir(&scratch.0);
-                setup::process_env(&mut command);
-                if let Some(spec) = &ext.info.setup {
-                    self.setup.patch_env(&mut command, &ext.info.id, spec);
-                }
-                for arg in args {
-                    match arg.as_str() {
-                        "{prompt}" => {
-                            command.arg(&a.prompt);
-                        }
-                        "{input}" => {
-                            command.arg(&a.input);
-                        }
-                        "{question}" => {
-                            command.arg(&a.question);
-                        }
-                        _ => {
-                            command.arg(arg);
-                        }
-                    }
-                }
-                let run=runner::capture(command,&scratch.0,Duration::from_secs(75))
-                    .map_err(|e|format!("Could not start {}: {e}. Check the extension configuration in Settings.",ext.info.name))?;
+        let name = ext.info.name.clone();
+        let args = match &ext.handler {
+            Resolved::Template(template) => {
+                let output = template
+                    .replace("{{question}}", &a.question)
+                    .replace("{{input}}", &a.input);
+                return Ok(Approved::Output { name, output });
+            }
+            Resolved::Command { args, .. } => args,
+        };
+        if !self.is_ready(ext) {
+            return Err("Connect this provider in Settings before sending a prompt.".into());
+        }
+        let launched = self
+            .executable(ext)
+            .ok_or("The extension executable is not available.")?;
+        let scratch = runner::Scratch::new().map_err(|e| e.to_string())?;
+        let mut command = Command::new(launched);
+        command.current_dir(&scratch.0);
+        setup::process_env(&mut command);
+        if let Some(spec) = &ext.info.setup {
+            self.setup.patch_env(&mut command, &ext.info.id, spec);
+        }
+        for arg in args {
+            command.arg(match arg.as_str() {
+                "{prompt}" => &a.prompt,
+                "{input}" => &a.input,
+                "{question}" => &a.question,
+                _ => arg,
+            });
+        }
+        Ok(Approved::Command {
+            name,
+            command,
+            scratch,
+        })
+    }
+
+    /// Run an approved provider call. This needs no Lab state, so a slow
+    /// provider does not block the file tree or other notebooks.
+    pub fn execute(approved: Approved) -> Result<Value> {
+        let (name, output) = match approved {
+            Approved::Output { name, output } => (name, output),
+            Approved::Command {
+                name,
+                command,
+                scratch,
+            } => {
+                let run = runner::capture(command, &scratch.0, Duration::from_secs(75)).map_err(
+                    |e| {
+                        format!("Could not start {name}: {e}. Check the extension configuration in Settings.")
+                    },
+                )?;
                 if !run.success() {
                     return Err(format!(
-                        "{} did not complete ({}): {}",
-                        ext.info.name,
+                        "{name} did not complete ({}): {}",
                         failure(&run),
                         run.stderr.chars().take(1400).collect::<String>()
                     ));
                 }
-                run.stdout
+                (name, run.stdout)
             }
         };
-        Ok(
-            json!({"ok":true,"name":ext.info.name,"output":result.chars().take(40000).collect::<String>()}),
-        )
+        Ok(json!({"ok":true,"name":name,"output":output.chars().take(40000).collect::<String>()}))
     }
+}
+
+/// An extension call that passed review and is ready to run.
+pub enum Approved {
+    Output {
+        name: String,
+        output: String,
+    },
+    Command {
+        name: String,
+        command: Command,
+        scratch: runner::Scratch,
+    },
 }

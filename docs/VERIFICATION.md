@@ -1,5 +1,17 @@
 # Workbench Lab verification
 
+## v0.11.0
+
+Run locally on macOS 26 (Darwin 25.6.0) arm64, Apple M3 Pro, with rustc 1.94.0, Node 26.8.2 and Playwright Core 1.62.1 with its pinned Chromium headless shell:
+
+- `cargo fmt --all --check` and `cargo clippy --locked --all-targets -- -D warnings`: clean. `cargo +1.85 check --locked --all-targets`: clean (declared MSRV).
+- `cargo test --locked`: 32 unit and 14 integration tests passed, repeated on a cold and a warm environment cache. New cases cover moves, macros and mutation of inputs; inputs kept after errors and panics; consumed and borrowed bindings explained to later cells; one environment build shared by concurrent sessions; retry after a failed or abandoned build; idle workers exiting when stdin closes; cancelling a compile without losing the worker; stale scratch sweeping.
+- `npm test`: 23 passed, 1 skipped (the Candle scenario, which needs `RNB_TEST_NATIVE_CANDLE=1`). New `tests/lab_server.cjs` checks that the page needs the token, the cookie and API rules, that the tree answers while a cell loops forever, and that Stop ends Run all at that cell. Two scenarios that previously failed on macOS (a `/private` path alias and `Control+Home`) and one that only passed because Linux deleted a file first were fixed in the tests.
+- `bash scripts/install-smoke.sh`: passed, including the tokenless-page 403 check.
+- The benchmark was rerun with release builds of v0.10.3 and v0.11.0 on the same machine; see [the benchmark](benchmark.md).
+- The Candle example on a machine without its crates downloaded: the first run fetched once and built in 76 s, the next took 2 s from the cache. With `CARGO_NET_OFFLINE=true`, a missing crate is reported with a fetch hint.
+- Hosted GitHub Actions, Linux, Windows and GPU execution were not run for this version.
+
 ## v0.10.3 inline declarations
 
 - Rust 1.100.1 on Linux x64: formatting and locked Rust test suite passed (17 unit and 12 integration tests). A plain `rustc --edition=2021` build and Workbench Run All both printed `output: results` for the shipped inline example.
@@ -43,7 +55,7 @@ RNB_TEST_NATIVE_CANDLE=1 node --test --test-concurrency=1 tests/native_browser.c
 - A producer change makes dependent values stale, a restart discards live bindings, and a failed compile does not replay other cells. Already executed mutation and I/O are not transactions.
 - Compatibility requests are covered separately: existing `--native` and `native:` inputs are accepted; legacy GPU-suffixed markers produce a migration error instead of silently choosing a device.
 
-See [the native guide](docs/native-rust.md) for workspace setup and the [performance report](benchmark.md) for workloads, timings and benchmark scope.
+See [the native guide](native-rust.md) for workspace setup and the [performance report](benchmark.md) for workloads, timings and benchmark scope.
 
 ### Observed Linux verification
 

@@ -1,4 +1,4 @@
-use super::plan::GeneratedCell;
+use super::{native_plan::Epilogue, plan::GeneratedCell};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Write, path::Path};
 
@@ -152,4 +152,49 @@ pub fn compiler(
         }
     }
     errors
+}
+
+/// Epilogue statements (see `native_plan`) named by compiler errors, with a
+/// short reason. Any error span on an epilogue line means that value cannot
+/// be kept beyond the cell as written.
+pub fn epilogue(stdout: &str, lines: &BTreeMap<usize, Epilogue>) -> BTreeMap<Epilogue, String> {
+    fn spans<'a>(diagnostic: &'a Value, out: &mut Vec<&'a Value>) {
+        out.extend(diagnostic["spans"].as_array().into_iter().flatten());
+        for child in diagnostic["children"].as_array().into_iter().flatten() {
+            spans(child, out);
+        }
+    }
+    let mut hits = BTreeMap::new();
+    for diagnostic in stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|d| d["$message_type"] == "diagnostic" && d["level"] == "error")
+    {
+        let mut found = Vec::new();
+        spans(&diagnostic, &mut found);
+        let code = diagnostic["code"]["code"].as_str().unwrap_or_default();
+        let reason = match code {
+            "E0382" | "E0505" | "E0507" | "E0509" => "it is moved before the cell ends".to_owned(),
+            "E0597" | "E0716" | "E0515" | "E0521" | "E0373" | "E0759" => {
+                "it borrows data that ends with the cell".to_owned()
+            }
+            _ => diagnostic["message"]
+                .as_str()
+                .unwrap_or("rustc rejected it")
+                .to_owned(),
+        };
+        for span in found {
+            if span["file_name"] != WRAPPER {
+                continue;
+            }
+            let Some(line) = span["line_start"].as_u64() else {
+                continue;
+            };
+            if let Some(statement) = lines.get(&(line as usize)) {
+                hits.entry(statement.clone())
+                    .or_insert_with(|| reason.clone());
+            }
+        }
+    }
+    hits
 }

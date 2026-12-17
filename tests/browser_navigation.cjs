@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const os=require("node:os");
 const path=require("node:path");
-const {boot}=require("./lab_support.cjs");
+const {boot}=require("./support/lab.cjs");
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"playwright-core");
 const t=(page,id,part)=>page.waitForFunction(([id,part])=>document.querySelector(id)?.textContent.includes(part),[id,part],{timeout:120000});
 
@@ -31,7 +31,7 @@ println!("independent");
     browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"],headless:true});
     const page=await browser.newPage({viewport:{width:1200,height:860}});
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
-    await page.goto(lab.origin);
+    await page.goto(lab.url);
     await t(page,"#status","kernels available");
     await page.getByRole("button",{name:"Open Path",exact:true}).click();
     await page.locator("#picker-location").waitFor({state:"visible"});

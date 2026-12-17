@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
-const {boot}=require("./lab_support.cjs");
+const {boot}=require("./support/lab.cjs");
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"playwright-core");
 
 test("line editing commands preserve trailing lines and multibyte text",async()=>{
@@ -26,14 +26,14 @@ test("browser editor shortcuts and saved redo stay per-cell",async()=>{
     browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"]});
     const page=await browser.newPage();
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
-    await page.goto(lab.origin);
+    await page.goto(lab.url);
     await page.locator("#tree button[data-path]").filter({hasText:"project"}).click();
     await page.locator("#tree button[data-path]").filter({hasText:"test.rs"}).click();
     const edit=title=>page.getByRole("button",{name:"Edit "+title,exact:true}).click();
     const input=page.getByLabel("Cell Rust source");
     await edit("First");
     await input.fill('println!("edited");\n');
-    await input.press("Control+Home");
+    await input.evaluate(e=>e.setSelectionRange(0,0)); // Control+Home is not "start of text" on macOS
     await input.press("Control+/");
     assert.match(await input.inputValue(),/^\/\/ println!/);
     await input.press("Control+z");
@@ -46,7 +46,7 @@ test("browser editor shortcuts and saved redo stay per-cell",async()=>{
     assert.equal((await input.inputValue()).match(/edited/g).length,2);
     await input.press("Control+Shift+k");
     assert.equal((await input.inputValue()).match(/edited/g).length,1);
-    await input.press("Control+Home");
+    await input.evaluate(e=>e.setSelectionRange(0,0)); // Control+Home is not "start of text" on macOS
     await input.press("Tab");
     assert.match(await input.inputValue(),/^ {4}/);
     await input.press("Shift+Tab");

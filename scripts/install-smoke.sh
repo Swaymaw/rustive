@@ -22,14 +22,18 @@ cp "$root/examples/inline-declarations/notebook.rs" inline-check.rs
 if command -v curl >/dev/null 2>&1; then
   "$binary" lab --state-dir "$tmp/state" --port 0 > "$tmp/server.log" 2>&1 &
   pid=$!
-  origin=""
+  url=""
   for _ in $(seq 1 50); do
-    origin="$(sed -n 's/^Open \(http:\/\/127\.0\.0\.1:[0-9]*\).*/\1/p' "$tmp/server.log" | head -1)"
-    if [ -n "$origin" ]; then break; fi
+    url="$(sed -n 's/^Open \(http:\/\/127\.0\.0\.1:[0-9]*\/?token=[0-9a-f]*\).*/\1/p' "$tmp/server.log" | head -1)"
+    if [ -n "$url" ]; then break; fi
     sleep 0.2
   done
-  if [ -z "$origin" ]; then cat "$tmp/server.log"; exit 1; fi
-  curl -fsS "$origin/" > "$tmp/page.html"
+  if [ -z "$url" ]; then cat "$tmp/server.log"; exit 1; fi
+  origin="${url%%/?token=*}"
+  # The page is only served with the printed access token.
+  status="$(curl -s -o /dev/null -w '%{http_code}' "$origin/")"
+  [ "$status" = "403" ] || { echo "tokenless page returned $status"; exit 1; }
+  curl -fsS "$url" > "$tmp/page.html"
   grep 'Workbench Lab' "$tmp/page.html"
   version="$("$binary" --version | awk '{print $NF}')"
   grep -F "class=\"version-tag\">$version<" "$tmp/page.html"

@@ -3,7 +3,7 @@ const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"), os=require("node:os"), path=require("node:path");
 const {spawnSync}=require("node:child_process");
-const {boot}=require("./lab_support.cjs");
+const {boot}=require("./support/lab.cjs");
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"playwright-core");
 
 test("Copilot reviews the active Rust draft and only explicitly included dependency source",async()=>{
@@ -52,7 +52,7 @@ println!("saved report: {value}");
     browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"],headless:true});
     const page=await browser.newPage({viewport:{width:1200,height:860}});
     const errors=[]; page.on("pageerror",e=>errors.push(e.message));
-    await page.goto(server.origin);
+    await page.goto(server.url);
     await page.locator("#tree button[data-path]").filter({hasText:"project"}).click();
     await page.locator("#tree button[data-path]").filter({hasText:"notebook.rs"}).click();
     await page.getByRole("button",{name:"Edit Report",exact:true}).click();

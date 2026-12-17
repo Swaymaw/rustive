@@ -6,7 +6,7 @@ const os=require("node:os");
 const net=require("node:net");
 const {once}=require("node:events");
 const path=require("node:path");
-const {boot}=require("./lab_support.cjs");
+const {boot}=require("./support/lab.cjs");
 
 test("configured port, Markdown escape round-trip, source-conflict undo and Run All failure boundary",async()=>{
   const socket=net.createServer();
